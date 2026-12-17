@@ -707,10 +707,24 @@ def _finish_axis(ax, axis, name: str, t: dict) -> None:
             ax.grid(True, axis=name, which="minor", **GRID_MINOR)
 
 
+def _all_axes(fig) -> list:
+    """Figure axes plus inset (child) axes, depth-first."""
+    out = []
+
+    def walk(ax):
+        out.append(ax)
+        for child in getattr(ax, "child_axes", []):
+            walk(child)
+
+    for ax in fig.axes:
+        walk(ax)
+    return out
+
+
 def finalize(fig) -> None:
     """Apply tick, spine, grid and legend rules to every axes (idempotent)."""
     t = current().tokens
-    for ax in fig.axes:
+    for ax in _all_axes(fig):
         common = dict(direction=t["ticks"], width=t["tick_width"], colors="k")
         if hasattr(ax, "_colorbar"):  # colorbar axes: keep its tick side
             ax.tick_params(which="major", length=t["tick_major"], **common)
@@ -735,3 +749,215 @@ def finalize(fig) -> None:
         if leg is not None and leg.get_frame_on():
             leg.get_frame().set_linewidth(t["axes_linewidth"])
             leg.get_frame().set_edgecolor("k")
+
+
+# ---------------------------------------------------------------------------
+# Plot helpers: each applies the ink / tint / pale jobs
+# ---------------------------------------------------------------------------
+# Fixed hatch per family, used only when hatching is on (token or argument).
+HATCHES = {"blue": "\\\\\\", "red": "///", "amber": "++", "white": "---",
+           "green": "xx", "indigo": "...", "slate": "|||"}
+
+
+def _is_item(key: str) -> bool:
+    """True for a registered item, or (no paper file) any label that isn't a family."""
+    paper = current()
+    if key in paper.items:
+        return True
+    return paper.path is None and key not in FAMILIES and key != "white"
+
+
+def _marker(key: str) -> str:
+    paper = current()
+    item = paper.items.get(key)
+    return item.marker if item and item.marker else "o"
+
+
+def legend(ax, **kw):
+    """A compact legend, framed per the tokens (0.5 pt black, square corners)."""
+    t = current().tokens
+    kw.setdefault("handlelength", 2.0)
+    kw.setdefault("frameon", bool(t["legend_frame"]))
+    leg = ax.legend(**kw)
+    frame = leg.get_frame()
+    frame.set_linewidth(t["axes_linewidth"])
+    frame.set_edgecolor("k")
+    return leg
+
+
+def band(ax, x, lo, hi, key: str, *, tone: str = "pale", **kw):
+    """Shaded region (uncertainty, highlighted span) behind the lines."""
+    kw.setdefault("zorder", 1.0)
+    return ax.fill_between(x, lo, hi, facecolor=color(key, tone), edgecolor="none",
+                           linewidth=0, **kw)
+
+
+def errorbar(ax, x, y, key: str, *, yerr=None, xerr=None, label: str | None = None, **kw):
+    """Points with error bars: ink bars and marker edge, tint marker face."""
+    t = current().tokens
+    ink, tint = color(key, "ink"), color(key, "tint")
+    if label is None and _is_item(key):
+        label = key
+    kw.setdefault("linestyle", "none")
+    return ax.errorbar(x, y, yerr=yerr, xerr=xerr, marker=kw.pop("marker", _marker(key)),
+                       color=ink, ecolor=ink, elinewidth=t["linewidth"],
+                       capsize=t["capsize"], capthick=t["linewidth"],
+                       markersize=t["marker_size"], markerfacecolor=tint,
+                       markeredgecolor=ink, markeredgewidth=t["marker_edgewidth"],
+                       label=label, **kw)
+
+
+def scatter(ax, x, y, key: str, *, label: str | None = None, size: float | None = None, **kw):
+    """Scatter points: tint face, ink edge (the ring-and-centre look)."""
+    t = current().tokens
+    if label is None and _is_item(key):
+        label = key
+    s = (size or t["marker_size"]) ** 2
+    kw.setdefault("zorder", 2.5)
+    return ax.scatter(x, y, s=s, marker=kw.pop("marker", _marker(key)),
+                      facecolors=color(key, "tint"), edgecolors=color(key, "ink"),
+                      linewidths=t["marker_edgewidth"], label=label, **kw)
+
+
+def _fills(labels: Sequence[str]) -> list[tuple[str, str]]:
+    """(hex, family) per label: items keep their tint, one-offs take the fill cycle."""
+    paper = current()
+    one_offs = [lb for lb in labels if lb not in paper.items]
+    free = iter(_pick(FILL_CYCLE, len(one_offs), None))
+    out = []
+    for lb in labels:
+        if lb in paper.items:
+            fam = paper.items[lb].family
+            out.append((FAMILIES[fam]["tint"], fam))
+        else:
+            fam = next(free)
+            out.append((WHITE if fam == "white" else FAMILIES[fam]["tint"], fam))
+    return out
+
+
+def _hatch_for(label: str, family: str, hatch: bool | None) -> str | None:
+    on = current().tokens["hatch"] if hatch is None else hatch
+    if not on:
+        return None
+    item = current().items.get(label)
+    return item.hatch if item and item.hatch else HATCHES[family]
+
+
+def bars(ax, categories: Sequence[str], series, *, stacked: bool = False,
+         width: float = 0.7, hatch: bool | None = None) -> list:
+    """Grouped (default) or stacked bars: tint fill, black 0.5 pt outline."""
+    t = current().tokens
+    labels = list(series)
+    fills = _fills(labels)
+    x = np.arange(len(categories), dtype=float)
+    n = len(labels)
+    w = width if stacked else width / n
+    bottom = np.zeros(len(categories))
+    containers = []
+    for i, (lb, (fill, fam)) in enumerate(zip(labels, fills)):
+        vals = np.asarray(series[lb], dtype=float)
+        pos = x if stacked else x + (i - (n - 1) / 2) * w
+        cont = ax.bar(pos, vals, w, bottom=bottom if stacked else None, color=fill,
+                      edgecolor="k", linewidth=t["axes_linewidth"],
+                      hatch=_hatch_for(lb, fam, hatch), label=lb)
+        if stacked:
+            bottom = bottom + np.nan_to_num(vals)
+        containers.append(cont)
+    ax.set_xticks(x, list(categories))
+    return containers
+
+
+def hist(ax, data, key: str, *, bins="auto", label: str | None = None, **kw):
+    """Histogram: one tint shape with a black outline."""
+    t = current().tokens
+    if label is None and _is_item(key):
+        label = key
+    return ax.hist(data, bins=bins, histtype="stepfilled", facecolor=color(key, "tint"),
+                   edgecolor="k", linewidth=t["axes_linewidth"], label=label, **kw)
+
+
+def _group_fills(groups) -> list[str]:
+    return [fill for fill, _ in _fills(list(groups))]
+
+
+def boxplot(ax, groups, **kw):
+    """Box plot per group: tint boxes, black lines."""
+    t = current().tokens
+    lw = t["axes_linewidth"]
+    line = {"color": "k", "linewidth": lw}
+    parts = ax.boxplot([np.asarray(v, dtype=float) for v in groups.values()],
+                       tick_labels=list(groups), patch_artist=True,
+                       widths=kw.pop("widths", 0.5),
+                       boxprops={"edgecolor": "k", "linewidth": lw},
+                       medianprops=line, whiskerprops=line, capprops=line,
+                       flierprops={"marker": "o", "markersize": 2.5, "markerfacecolor": "none",
+                                   "markeredgecolor": "k", "markeredgewidth": lw}, **kw)
+    for box, fill in zip(parts["boxes"], _group_fills(groups)):
+        box.set_facecolor(fill)
+    return parts
+
+
+def violin(ax, groups, **kw):
+    """Violin per group: tint bodies with a black outline and median."""
+    t = current().tokens
+    lw = t["axes_linewidth"]
+    parts = ax.violinplot([np.asarray(v, dtype=float) for v in groups.values()],
+                          showmeans=False, showmedians=True, showextrema=False, **kw)
+    for body, fill in zip(parts["bodies"], _group_fills(groups)):
+        body.set_facecolor(fill)
+        body.set_edgecolor("k")
+        body.set_linewidth(lw)
+        body.set_alpha(1.0)
+    parts["cmedians"].set_color("k")
+    parts["cmedians"].set_linewidth(lw)
+    ax.set_xticks(np.arange(1, len(groups) + 1), list(groups))
+    return parts
+
+
+def heatmap(ax, Z, *, x=None, y=None, cmap: str = "pp.blue", vmin=None, vmax=None,
+            label: str | None = None):
+    """Image/mesh with a colorbar placed in the figure's reserved allowance."""
+    if not getattr(ax, "_pp_colorbar", False):
+        raise ValueError("heatmap needs room for its colorbar: create the figure with "
+                         "colorbar=True (pp.figure(..., colorbar=True) or pp.grid(..., colorbar=True))")
+    t = current().tokens
+    if x is None and y is None:
+        im = ax.imshow(Z, cmap=cmap, vmin=vmin, vmax=vmax, aspect="auto", origin="lower",
+                       interpolation="nearest")
+    else:
+        im = ax.pcolormesh(x, y, Z, cmap=cmap, vmin=vmin, vmax=vmax, shading="auto")
+    fig = ax.figure
+    W, H = fig.get_size_inches() / MM
+    bx, by, bw, bh = _box_rect_mm(ax)
+    cb = t["colorbar"]
+    cax = fig.add_axes(((bx + bw + cb["pad"]) / W, by / H, cb["width"] / W, bh / H))
+    cbar = fig.colorbar(im, cax=cax)
+    cbar.outline.set_linewidth(t["axes_linewidth"])
+    cbar.ax.minorticks_off()
+    if label is not None:
+        cbar.set_label(label)
+    return im, cbar
+
+
+def inset(ax, bounds: tuple[float, float, float, float]):
+    """Inset axes at ``bounds`` (fraction of the parent box); styled by finalize()."""
+    ins = ax.inset_axes(bounds)
+    ins.set_facecolor("white")
+    return ins
+
+
+def callout(ax, xy, xytext, key: str, *, text: str | None = None) -> None:
+    """Hollow circle on a point and a dashed arrow from it to ``xytext``."""
+    t = current().tokens
+    ink = color(key, "ink")
+    size = t["marker_size"] * 1.4
+    ax.plot([xy[0]], [xy[1]], linestyle="none", marker="o", markersize=size,
+            markerfacecolor="white", markeredgecolor=ink, markeredgewidth=t["linewidth"],
+            zorder=3)
+    ax.annotate("", xy=xytext, xytext=xy,
+                arrowprops={"arrowstyle": "-|>", "color": ink, "linewidth": t["linewidth"],
+                            "linestyle": (0, (3, 2)), "shrinkA": size / 2 + 0.5, "shrinkB": 0,
+                            "mutation_scale": 6})
+    if text:
+        ax.annotate(text, xy=xytext, xytext=(0, -2), textcoords="offset points",
+                    ha="center", va="top")
