@@ -1,3 +1,9 @@
 .DS_Store
 __pycache__/
 *.pyc
+.venv/
+.pytest_cache/
+.superpowers/
+# Style reference screenshots are other authors' published figures: keep local.
+assets/curves/
+assets/colorblocks/
