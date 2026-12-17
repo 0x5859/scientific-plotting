@@ -180,3 +180,16 @@ def test_pdf_embeds_truetype(paper, tmp_path):
         return font["/FontDescriptor"].get_object()
 
     assert all("/FontFile2" in descriptor(d) for d in arial)  # TrueType outlines embedded
+
+
+def test_check_accepts_ramp_colors():
+    fig, ax = pp.figure()
+    for col in pp.ramp("green", 5):
+        ax.plot([0, 1], [0, 1], color=col)
+    assert "color" not in rules(pp.check(fig))
+
+
+def test_check_ignores_empty_colorbar_dividers():
+    fig, ax = pp.figure(colorbar=True)
+    pp.heatmap(ax, [[0, 1], [2, 3]])
+    assert "linewidth" not in rules(pp.check(fig))

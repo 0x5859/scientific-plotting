@@ -21,6 +21,7 @@ Runtime dependencies: matplotlib, numpy (pandas only for the ``xy`` and
 from __future__ import annotations
 
 import copy
+import shutil
 import sys
 import tomllib
 import warnings
@@ -236,9 +237,9 @@ TOKENS: dict = {
     "formats": ["pdf", "png"],
     "transparent": False,
     "box_aspect": 0.62,
-    "margins": {"left": 11.0, "right": 3.0, "bottom": 8.5, "top": 2.0},  # mm
+    "margins": {"left": 12.5, "right": 3.0, "bottom": 8.5, "top": 2.0},  # mm
     "gutter": {"w": 12.0, "h": 9.5},  # mm between plot boxes
-    "panel_label_offset": [-10.0, 1.0],  # mm from the box's top-left corner
+    "panel_label_offset": [-11.5, 1.0],  # mm from the box's top-left corner
     "colorbar": {"pad": 1.5, "width": 2.5, "allowance": 14.0},  # mm
     "columns": {"single": 85.0, "onehalf": 120.0, "double": 178.0},  # mm
 }
@@ -434,6 +435,7 @@ def apply(tokens: dict) -> None:
         "mathtext.sf": fonts[0],
         "mathtext.it": f"{fonts[0]}:italic",
         "mathtext.bf": f"{fonts[0]}:bold",
+        "mathtext.cal": fonts[0],
         "axes.unicode_minus": True,
         "axes.formatter.use_mathtext": True,
         "text.color": "k",
@@ -721,10 +723,17 @@ def _all_axes(fig) -> list:
     return out
 
 
+def _is_decor(ax) -> bool:
+    """Axes drawn by the specimen as an illustration (swatches): no axis rules."""
+    return bool(getattr(ax, "_pp_decor", False))
+
+
 def finalize(fig) -> None:
     """Apply tick, spine, grid and legend rules to every axes (idempotent)."""
     t = current().tokens
     for ax in _all_axes(fig):
+        if _is_decor(ax):
+            continue
         common = dict(direction=t["ticks"], width=t["tick_width"], colors="k")
         if hasattr(ax, "_colorbar"):  # colorbar axes: keep its tick side
             ax.tick_params(which="major", length=t["tick_major"], **common)
@@ -987,8 +996,12 @@ _FONT_RANGE = (5.0, 10.0)
 
 
 def _palette_rgbs() -> set[tuple[int, int, int]]:
+    """Palette tones plus every entry of the palette colormaps (so ramp() colours pass)."""
     hexes = [h for fam in FAMILIES.values() for h in fam.values()] + [WHITE, "#000000"]
-    return {tuple(int(round(v * 255)) for v in mcolors.to_rgb(h)) for h in hexes}
+    rgbs = {tuple(int(round(v * 255)) for v in mcolors.to_rgb(h)) for h in hexes}
+    for cm in _CMAPS.values():
+        rgbs.update(tuple(int(round(v * 255)) for v in rgba[:3]) for rgba in cm(np.arange(cm.N)))
+    return rgbs
 
 
 _PALETTE_RGB = _palette_rgbs()
@@ -1039,6 +1052,10 @@ def _ticks_drawn(axis) -> list:
     return [t for t in ticks if t.label1.get_visible() and t.label1.get_text()]
 
 
+def _plot_axes(fig) -> list:
+    return [ax for ax in _all_axes(fig) if not _is_decor(ax)]
+
+
 def _check_clip(fig, renderer, issues):
     fb = fig.bbox
     tol = _CLIP_TOL_PT * fig.dpi / 72
@@ -1060,7 +1077,7 @@ def _check_clip(fig, renderer, issues):
 
 
 def _check_overlap(fig, renderer, issues):
-    for ax in _all_axes(fig):
+    for ax in _plot_axes(fig):
         for name, axis in (("x", ax.xaxis), ("y", ax.yaxis)):
             boxes = [t.label1.get_window_extent(renderer) for t in _ticks_drawn(axis)]
             for a, b in zip(boxes, boxes[1:]):
@@ -1096,7 +1113,7 @@ def _check_colors(fig, issues):
 
     bad: dict[str, str] = {}
     for art in fig.findobj(lambda a: isinstance(a, (Line2D, Patch, Collection, Text, ScalarMappable))):
-        if not art.get_visible():
+        if not art.get_visible() or (getattr(art, "axes", None) is not None and _is_decor(art.axes)):
             continue
         if isinstance(art, ScalarMappable) and art.get_array() is not None:
             name = art.get_cmap().name
@@ -1126,10 +1143,12 @@ def _check_colors(fig, issues):
 def _check_linewidths(fig, issues):
     from matplotlib.lines import Line2D
 
-    for ax in _all_axes(fig):
+    for ax in _plot_axes(fig):
         for art in [*ax.lines, *ax.patches, *ax.collections]:
             if not isinstance(art, Line2D) and not any(c[3] > 0 for c in _rgba_list(art.get_edgecolor())):
                 continue  # no visible outline
+            if hasattr(art, "get_paths") and not isinstance(art, Line2D) and len(art.get_paths()) == 0:
+                continue  # empty collection (e.g. a colorbar's unused dividers)
             thin = [lw for lw in np.atleast_1d(art.get_linewidth()) if 0 < lw < _LINE_MIN_PT]
             if thin:
                 issues.append(Issue("linewidth", f"{_label(art)} is drawn at {min(thin):g} pt; "
@@ -1156,7 +1175,7 @@ def _check_items(fig, issues):
     from matplotlib.container import BarContainer, ErrorbarContainer
 
     items = current().items
-    for ax in _all_axes(fig):
+    for ax in _plot_axes(fig):
         for line in ax.lines:
             item = items.get(line.get_label())
             if item and not _same(line.get_color(), FAMILIES[item.family]["ink"]):
@@ -1186,7 +1205,7 @@ def _check_items(fig, issues):
 
 def _check_red_green(fig, issues):
     red, green = FAMILIES["red"]["ink"], FAMILIES["green"]["ink"]
-    for ax in _all_axes(fig):
+    for ax in _plot_axes(fig):
         plain = [ln for ln in ax.lines
                  if ln.get_linestyle() in ("-", "solid") and ln.get_marker() in (None, "None", "", " ")]
         has_red = any(_same(ln.get_color(), red) for ln in plain)
@@ -1236,3 +1255,481 @@ def save(fig, stem: str | Path, *, formats: Sequence[str] | None = None,
                     transparent=bool(t["transparent"]), metadata=meta)
         paths.append(path)
     return paths
+
+
+# ---------------------------------------------------------------------------
+# init: set a paper folder up (or upgrade its copy of this file)
+# ---------------------------------------------------------------------------
+_TOML_TEMPLATE = '''# paperpalette.toml - one figure style for this paper.
+# Figure scripts in or below this folder pick it up with pp.use().
+
+[paper]
+name = "{name}"
+# Column widths of the target journal in mm (defaults: 85 / 120 / 178).
+# columns = {{ single = 85, onehalf = 120, double = 178 }}
+
+[style]
+# Override house tokens only when the venue requires it, e.g.:
+# font_size = 8
+# ticks = "in"
+# hatch = true        # greyscale print: hatch bars and areas
+
+[items]
+# Things that recur across figures, each pinned to one colour family:
+# red, blue, amber, green, indigo (slate is reserved for fits and guides).
+# "Device A" = "red"
+# "Device B" = {{ family = "red", linestyle = "--" }}
+'''
+
+
+def init(directory: str | Path, *, name: str | None = None, force: bool = False) -> list[Path]:
+    """Copy this library into ``directory`` and write a paperpalette.toml template.
+
+    The toml is never overwritten. The library copy is replaced only with
+    ``force=True`` (the upgrade path: it can change how existing figures look).
+    """
+    target = Path(directory)
+    target.mkdir(parents=True, exist_ok=True)
+    lib, toml = target / "paperpalette.py", target / PAPER_FILE
+    source = Path(__file__).resolve()
+    written = []
+    if lib.exists() and not force:
+        raise FileExistsError(f"{lib} exists; pass force=True (CLI: --force) to replace it with "
+                              f"version {__version__}")
+    if not (lib.exists() and lib.resolve() == source):
+        shutil.copy2(source, lib)
+        written.append(lib)
+    if not toml.exists():
+        toml.write_text(_TOML_TEMPLATE.format(name=name or target.resolve().name), encoding="utf-8")
+        written.append(toml)
+    return written
+
+
+# ---------------------------------------------------------------------------
+# Specimen: one page that shows the whole system
+# ---------------------------------------------------------------------------
+def _decor_axes(fig, left_mm, bottom_mm, w_mm, h_mm):
+    W, H = fig.get_size_inches() / MM
+    ax = fig.add_axes((left_mm / W, bottom_mm / H, w_mm / W, h_mm / H))
+    ax.set_xlim(0, w_mm)
+    ax.set_ylim(0, h_mm)
+    ax.set_axis_off()
+    ax._pp_decor = True
+    return ax
+
+
+def _swatches(ax, w_mm, h_mm) -> None:
+    from matplotlib.patches import Rectangle
+
+    rows = [("Normal", None), ("Deutan", "deutan"), ("Protan", "protan"),
+            ("Tritan", "tritan"), ("Greyscale", "grey")]
+    label_w, cell, gap, row_h = 15.0, 6.0, 3.0, 4.0
+    top = h_mm - 4.0
+    x = label_w
+    for fam, tones in list(FAMILIES.items()) + [("white", {"tint": WHITE})]:
+        hexes = [tones[k] for k in TONES if k in tones]
+        ax.text(x, h_mm, fam, va="top", ha="left")
+        for r, (_, kind) in enumerate(rows):
+            y = top - (r + 1) * (row_h + 1.0)
+            for i, hx in enumerate(hexes):
+                shown = hx if kind is None else simulate(hx, kind)
+                ax.add_patch(Rectangle((x + i * cell, y), cell, row_h, facecolor=shown,
+                                       edgecolor="k", linewidth=0.5))
+        x += len(hexes) * cell + gap
+    for r, (name, _) in enumerate(rows):
+        ax.text(0, top - (r + 1) * (row_h + 1.0) + row_h / 2, name, va="center", ha="left")
+    ax.text(x + 1.0, top - row_h, "each family:\nink · tint · pale", va="top", ha="left",
+            linespacing=1.3)
+
+
+def _colormap_strips(ax, w_mm, h_mm) -> None:
+    names = [f"pp.{f}" for f in FAMILIES] + ["pp.div"]
+    gap = 3.0
+    strip_w = (w_mm - gap * (len(names) - 1)) / len(names)
+    grad = np.linspace(0, 1, 256)[None, :]
+    for i, name in enumerate(names):
+        x0 = i * (strip_w + gap)
+        ax.imshow(grad, cmap=cmap(name), aspect="auto",
+                  extent=(x0, x0 + strip_w, h_mm - 3.0, h_mm))
+        ax.text(x0, h_mm - 3.6, name, va="top", ha="left")
+    ax.set_xlim(0, w_mm)
+    ax.set_ylim(0, h_mm)
+
+
+def _phase_noise(rng):
+    f = np.logspace(1, 5, 500)
+    lf = np.log10(f)
+    base = -28.0 - 25.0 * (lf - 1.0)
+    smooth = lambda y: np.convolve(y, np.ones(5) / 5, mode="same")  # noqa: E731
+    packed = base + smooth(rng.normal(0, 0.5, f.size))
+    bumps = (17 * np.exp(-((lf - 1.55) / 0.35) ** 2) + 8 * np.exp(-((lf - 2.43) / 0.05) ** 2)
+             + 6 * np.exp(-((lf - 3.85) / 0.04) ** 2) + 9 * np.exp(-((lf - 4.3) / 0.035) ** 2))
+    bare = base + bumps + 4 * np.exp(-((lf - 3.2) / 0.6) ** 2) + smooth(rng.normal(0, 0.8, f.size))
+    return f, bare, packed
+
+
+def _specimen_panels(axes, rng) -> None:
+    (a, b, c), (d, e, f_), (g, h, i), (j, k, l_) = axes
+    # a: phase-noise style log-x curves (the curve reference's layout)
+    fr, bare, packed = _phase_noise(rng)
+    a.plot(fr, bare, color=color("red"), label="w/o packaging")
+    a.plot(fr, packed, color=color("blue"), label="w/ packaging")
+    a.set_xscale("log")
+    a.set_xlim(10, 1e5)
+    a.set_ylim(-140, 0)
+    a.set_xlabel("Frequency offset (Hz)")
+    a.set_ylabel("SSB phase noise (dBc/Hz)")
+    callout(a, (70, float(np.interp(70, fr, packed))), (70, -105), "blue")
+    legend(a, loc="upper right")
+    # b: curves with an uncertainty band and a slate fit
+    x = np.linspace(0, 10, 200)
+    y = np.exp(-x / 4) * np.cos(2 * x)
+    band(b, x, y - 0.12, y + 0.12, "red")
+    b.plot(x, y + rng.normal(0, 0.02, x.size), color=color("red"), label="Measured")
+    b.plot(x, y, color=color("slate"), linestyle="--", label="Fit")
+    b.set_xlabel("Time (ns)")
+    b.set_ylabel("Amplitude (a.u.)")
+    legend(b, loc="upper right")
+    # c: points with error bars
+    xs = np.arange(1, 7)
+    errorbar(c, xs, 0.8 * xs + rng.normal(0, 0.3, xs.size), "blue", yerr=0.4, label="Device A")
+    errorbar(c, xs, 0.5 * xs + rng.normal(0, 0.3, xs.size), "amber", yerr=0.3, label="Device B")
+    c.plot(xs, 0.8 * xs, color=color("slate"), linestyle="--")
+    c.set_xlabel("Current (mA)")
+    c.set_ylabel("Power (mW)")
+    legend(c, loc="upper left")
+    # d: grouped bars
+    bars(d, ["M1", "M2", "M3"], {"Base": [3.1, 2.4, 2.0], "Ours": [4.2, 3.9, 3.3],
+                                 "Oracle": [4.8, 4.5, 4.1]})
+    d.set_ylim(0, 6.5)
+    d.set_ylabel("Throughput (Gb/s)")
+    legend(d, loc="upper right", ncols=3, handlelength=1.0, columnspacing=0.8)
+    # e: stacked bars (the bar reference's layout)
+    bars(e, ["Mixtral", "LLaMA", "Qwen"], {"TP": [62, 0, 0], "EP": [31, 86, 84],
+                                           "PP": [1.5, 4, 2.5], "DP": [5.5, 10, 13.5]},
+         stacked=True, width=0.45)
+    e.set_ylim(0, 130)
+    e.set_yticks([0, 50, 100])
+    e.set_ylabel("Traffic volume (%)")
+    legend(e, loc="upper center", ncols=4, handlelength=1.0, columnspacing=0.8)
+    # f: histogram
+    hist(f_, rng.normal(0, 1, 600), "blue", bins=24)
+    f_.set_xlabel("Residual (pm)")
+    f_.set_ylabel("Count")
+    # g, h: box and violin
+    groups = {"A": rng.normal(1.0, 0.3, 80), "B": rng.normal(1.4, 0.4, 80),
+              "C": rng.normal(0.8, 0.2, 80)}
+    boxplot(g, groups)
+    g.set_ylabel("Linewidth (kHz)")
+    violin(h, groups)
+    h.set_ylabel("Linewidth (kHz)")
+    # i: curve with an inset zoom
+    xi = np.linspace(1540, 1560, 600)
+    yi = 1 - 0.8 / (1 + ((xi - 1550.2) / 0.08) ** 2)
+    i.plot(xi, yi, color=color("indigo"))
+    i.set_xlabel("Wavelength (nm)")
+    i.set_ylabel("Transmission")
+    i.set_ylim(0, 1.1)
+    ins = inset(i, (0.08, 0.12, 0.38, 0.45))
+    ins.plot(xi, yi, color=color("indigo"))
+    ins.set_xlim(1549.8, 1550.6)
+    ins.set_xticks([1550, 1550.4])
+    ins.set_yticks([0.2, 1.0])
+    # j, k: heatmaps with sequential and diverging maps
+    gx, gy = np.meshgrid(np.linspace(-2, 2, 60), np.linspace(-2, 2, 60))
+    heatmap(j, np.exp(-(gx ** 2 + gy ** 2)) * 30, x=gx[0], y=gy[:, 0], cmap="pp.blue",
+            label="Power (dB)")
+    j.set_xlabel("x (mm)")
+    j.set_ylabel("y (mm)")
+    heatmap(k, gx * np.exp(-(gx ** 2 + gy ** 2) / 2), x=gx[0], y=gy[:, 0], cmap="pp.div",
+            vmin=-0.7, vmax=0.7, label="Detuning (GHz)")
+    k.set_xlabel("x (mm)")
+    k.set_ylabel("y (mm)")
+    # l: an ordered sweep from one family's ramp
+    xs = np.linspace(0, 1, 100)
+    for n, col in enumerate(ramp("green", 5)):
+        l_.plot(xs, xs ** (1 + n * 0.6), color=col)
+    l_.text(0.05, 0.92, "T = 10…50 K", transform=l_.transAxes, va="top")
+    l_.set_xlabel("Drive (a.u.)")
+    l_.set_ylabel("Response (a.u.)")
+
+
+def _specimen_figure():
+    """Build the specimen with the active paper's tokens (its items are ignored)."""
+    global _ACTIVE
+    paper = current()
+    saved = _ACTIVE
+    _ACTIVE = Paper(paper.name, paper.path, paper.tokens, {})
+    try:
+        t = paper.tokens
+        m, g = t["margins"], t["gutter"]
+        cb = t["colorbar"]["allowance"]
+        W = _column_mm("double")
+        bw = (W - m["left"] - m["right"] - 2 * g["w"]) / 3
+        bh = round(t["box_aspect"] * bw, 1)
+        bw_cb = (W - m["left"] - m["right"] - 2 * g["w"] - 3 * cb) / 3
+        swatch_h, strip_h, band_gap = 31.0, 8.0, 3.0
+        head = m["top"] + swatch_h + band_gap + strip_h + g["h"] - 2.0
+        H = m["bottom"] + 4 * bh + 3 * g["h"] + head
+        fig = _new_figure(W, H)
+        content_w = W - m["left"] - m["right"]
+        sw = _decor_axes(fig, m["left"] - 10.0, H - m["top"] - swatch_h, content_w + 10.0, swatch_h)
+        _swatches(sw, content_w + 10.0, swatch_h)
+        st = _decor_axes(fig, m["left"] - 10.0, H - m["top"] - swatch_h - band_gap - strip_h,
+                         content_w + 10.0, strip_h)
+        _colormap_strips(st, content_w + 10.0, strip_h)
+        axes = np.empty((4, 3), dtype=object)
+        for r in range(4):
+            colorbar_row = r == 3
+            w = bw_cb if colorbar_row else bw
+            for c in range(3):
+                left = m["left"] + c * (w + (cb if colorbar_row else 0.0) + g["w"])
+                bottom = m["bottom"] + (3 - r) * (bh + g["h"])
+                axes[r, c] = _add_box(fig, left, bottom, w, bh, (W, H), colorbar=colorbar_row)
+        for n, ax in enumerate(axes.flat):
+            panel_label(ax, "abcdefghijkl"[n])
+        _specimen_panels(axes, np.random.default_rng(7))
+        finalize(fig)
+        return fig
+    finally:
+        _ACTIVE = saved
+
+
+def specimen(stem: str | Path = "specimen") -> list[Path]:
+    """Write the specimen sheet (palette, colour-vision strips, every plot type)."""
+    fig = _specimen_figure()
+    global _ACTIVE
+    paper = current()
+    saved, _ACTIVE = _ACTIVE, Paper(paper.name, paper.path, paper.tokens, {})
+    try:
+        return save(fig, stem)
+    finally:
+        _ACTIVE = saved
+
+
+# ---------------------------------------------------------------------------
+# Command line (v1's xy and transmission commands are kept, same flags)
+# ---------------------------------------------------------------------------
+_V1_CONFIG_KEYS = {"font_name": "font_family", "font_size": "font_size", "linewidth": "linewidth",
+                   "grid": "grid", "save_transparent": "transparent", "dpi": "dpi"}
+
+
+def format_default_axis_label(raw: str) -> str:
+    """v1 rule: underscores to spaces, first letter capitalised (sentence case)."""
+    text = " ".join(raw.strip().replace("_", " ").split())
+    for idx, char in enumerate(text):
+        if char.isalpha():
+            return f"{text[:idx]}{char.upper()}{text[idx + 1:]}"
+    return text
+
+
+def _v1_overrides(args) -> tuple[dict, bool]:
+    import json
+
+    overrides: dict = {}
+    legend_on = bool(getattr(args, "legend", False))
+    if getattr(args, "config", None):
+        try:
+            content = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"Invalid JSON config file: {args.config}") from exc
+        if not isinstance(content, dict):
+            raise SystemExit("Config file must contain a JSON object at the top level.")
+        for key, value in content.items():
+            if key == "legend":
+                legend_on = legend_on or bool(value)
+            elif key in _V1_CONFIG_KEYS:
+                overrides[_V1_CONFIG_KEYS[key]] = [value] if key == "font_name" else value
+            else:
+                print(f"note: config key {key!r} is not used by v2 (palette and sizes come from "
+                      "paperpalette.toml); ignored", file=sys.stderr)
+    if args.font_name:
+        overrides["font_family"] = [args.font_name, *TOKENS["font_family"]]
+    if args.font_size is not None:
+        overrides["font_size"] = args.font_size
+    if args.linewidth is not None:
+        overrides["linewidth"] = args.linewidth
+    if args.grid:
+        overrides["grid"] = True
+    if args.transparent:
+        overrides["transparent"] = True
+    return overrides, legend_on
+
+
+def _parse_floats(raw: str | None, n: int, flag: str):
+    if raw is None:
+        return None
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if len(parts) != n:
+        raise SystemExit(f"{flag} must have exactly {n} comma-separated values.")
+    try:
+        return tuple(float(p) for p in parts)
+    except ValueError as exc:
+        raise SystemExit(f"{flag} must contain numeric values only.") from exc
+
+
+def _cli_figure(args):
+    size_cm = _parse_floats(args.size_cm, 2, "--size-cm")
+    rect = _parse_floats(args.axes_rect, 4, "--axes-rect")
+    t = current().tokens
+    if rect is not None:  # explicit rectangle: no shared box size for this figure
+        w_mm, h_mm = (size_cm[0] * 10, size_cm[1] * 10) if size_cm else (120.0, 60.0)
+        fig = _new_figure(w_mm, h_mm)
+        return fig, fig.add_axes(rect)
+    if size_cm is not None:
+        box_h = size_cm[1] * 10 - t["margins"]["bottom"] - t["margins"]["top"]
+        return figure(size_cm[0] * 10, box_h=box_h)
+    return figure("single")
+
+
+def _load_table(path: str):
+    import pandas as pd
+
+    return pd.read_csv(path, sep=None, engine="python", comment="#")
+
+
+def _cli_series_color(label: str | None) -> str:
+    if label and label in current().items:
+        return color(label)
+    return FAMILIES[CURVE_CYCLE[0]]["ink"]
+
+
+def _cmd_xy(args) -> int:
+    overrides, legend_on = _v1_overrides(args)
+    use(**overrides)
+    data = _load_table(args.input)
+    for col in (args.x_col, args.y_col):
+        if col not in data.columns:
+            raise SystemExit(f"Column not found: {col}")
+    fig, ax = _cli_figure(args)
+    x, y = data[args.x_col], data[args.y_col]
+    ink = _cli_series_color(args.label)
+    if args.kind == "line":
+        ax.plot(x, y, color=ink, label=args.label)
+    elif args.kind == "scatter":
+        fam = next(f for f in FAMILIES if FAMILIES[f]["ink"] == ink)
+        scatter(ax, x, y, fam, label=args.label)
+    else:
+        fam = next(f for f in FAMILIES if FAMILIES[f]["ink"] == ink)
+        ax.bar(x, y, color=FAMILIES[fam]["tint"], edgecolor="k",
+               linewidth=current().tokens["axes_linewidth"], label=args.label)
+    ax.set_xscale(args.xscale)
+    ax.set_yscale(args.yscale)
+    ax.set_xlabel(args.xlabel if args.xlabel is not None else format_default_axis_label(args.x_col))
+    ax.set_ylabel(args.ylabel if args.ylabel is not None else format_default_axis_label(args.y_col))
+    if args.title:
+        ax.set_title(args.title)
+    if legend_on or args.label:
+        legend(ax)
+    for path in save(fig, args.output_stem, formats=_formats(args.formats)):
+        print(path)
+    return 0
+
+
+def _cmd_transmission(args) -> int:
+    overrides, legend_on = _v1_overrides(args)
+    use(**overrides)
+    data = _load_table(args.input)
+    if "Wavelength" not in data.columns or "Voltage" not in data.columns:
+        raise SystemExit("Transmission mode requires columns named 'Wavelength' and 'Voltage'.")
+    fig, ax = _cli_figure(args)
+    ax.plot(data["Wavelength"] * 1e9, data["Voltage"], color=_cli_series_color(None),
+            label="Transmission")
+    ax.set_xscale(args.xscale)
+    ax.set_yscale(args.yscale)
+    if args.xscale == "linear":
+        ax.ticklabel_format(style="plain", axis="x", useOffset=False)
+    ax.set_xlabel("Wavelength (nm)")
+    ax.set_ylabel("Voltage (V)")
+    if args.title:
+        ax.set_title(args.title)
+    if legend_on:
+        legend(ax)
+    for path in save(fig, args.output_stem, formats=_formats(args.formats)):
+        print(path)
+    return 0
+
+
+def _formats(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    fmts = [f.strip().lower() for f in raw.split(",") if f.strip()]
+    if not fmts:
+        raise SystemExit("Pass at least one output format.")
+    return fmts
+
+
+def _build_parser():
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="paperpalette.py",
+                                     description="One figure design system for a whole paper.")
+    parser.add_argument("--version", action="store_true", help="print the library version")
+    sub = parser.add_subparsers(dest="command")
+
+    p_init = sub.add_parser("init", help="copy this library into a figures folder + write paperpalette.toml")
+    p_init.add_argument("directory")
+    p_init.add_argument("--name", help="paper name for the toml (default: folder name)")
+    p_init.add_argument("--force", action="store_true", help="replace an existing library copy (upgrade)")
+
+    p_spec = sub.add_parser("specimen", help="write the specimen sheet (PDF + PNG)")
+    p_spec.add_argument("--out", default="specimen", help="output path without extension")
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", help="optional JSON file with v1-style config overrides")
+    common.add_argument("--font-name", help="override font family")
+    common.add_argument("--font-size", type=float, help="override font size")
+    common.add_argument("--linewidth", type=float, help="override line width")
+    common.add_argument("--grid", action="store_true", help="enable v1's grid")
+    common.add_argument("--legend", action="store_true", help="draw a legend")
+    common.add_argument("--transparent", action="store_true", help="save with a transparent background")
+    common.add_argument("--size-cm", help="canvas size as width_cm,height_cm")
+    common.add_argument("--axes-rect", help="axes rectangle as left,bottom,width,height (figure fractions)")
+    common.add_argument("--formats", help="comma-separated output formats (default: pdf,png)")
+    common.add_argument("--xscale", choices=("linear", "log"), default="linear")
+    common.add_argument("--yscale", choices=("linear", "log"), default="linear")
+
+    xy = sub.add_parser("xy", parents=[common], help="plot x/y columns from a CSV/TSV table")
+    xy.add_argument("input")
+    xy.add_argument("--x-col", required=True)
+    xy.add_argument("--y-col", required=True)
+    xy.add_argument("--kind", choices=("line", "scatter", "bar"), default="line")
+    xy.add_argument("--xlabel")
+    xy.add_argument("--ylabel")
+    xy.add_argument("--title")
+    xy.add_argument("--label")
+    xy.add_argument("--output-stem", required=True)
+
+    tr = sub.add_parser("transmission", parents=[common],
+                        help="plot a transmission spectrum (Wavelength, Voltage columns)")
+    tr.add_argument("input")
+    tr.add_argument("--title")
+    tr.add_argument("--output-stem", required=True)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.version:
+        print(__version__)
+        return 0
+    if args.command == "init":
+        for path in init(args.directory, name=args.name, force=args.force):
+            print(path)
+        return 0
+    if args.command == "specimen":
+        current()
+        for path in specimen(args.out):
+            print(path)
+        return 0
+    if args.command == "xy":
+        return _cmd_xy(args)
+    if args.command == "transmission":
+        return _cmd_transmission(args)
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
