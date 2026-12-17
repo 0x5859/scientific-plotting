@@ -193,3 +193,35 @@ def test_check_ignores_empty_colorbar_dividers():
     fig, ax = pp.figure(colorbar=True)
     pp.heatmap(ax, [[0, 1], [2, 3]])
     assert "linewidth" not in rules(pp.check(fig))
+
+
+def test_check_flags_panel_label_over_axis_label():
+    fig, axes = pp.grid(1, 2, "double", box_h=20.0)
+    axes[0, 0].set_ylabel("A very long label that runs past the box (unit)")
+    assert "overlap" in rules(pp.check(fig))
+
+
+def test_check_flags_colorbar_label_over_neighbour():
+    fig, axes = pp.grid(1, 2, "double", colorbar=True, labels=False)
+    pp.heatmap(axes[0, 0], [[0, 1], [2, 3]], label="A long colorbar label (unit)")
+    axes[0, 1].set_ylabel("Neighbour label (unit)")
+    pos = axes[0, 1].get_position()  # pull the neighbour left onto the colorbar label
+    axes[0, 1].set_position([pos.x0 - 0.06, pos.y0, pos.width, pos.height])
+    assert "overlap" in rules(pp.check(fig))
+
+
+def test_check_flags_inset_ticks_over_parent_ticks():
+    fig, ax = pp.figure()
+    ax.plot([0, 1], [0, 1], color=pp.color("blue"))
+    ins = pp.inset(ax, (0.0, 0.0, 0.4, 0.4))
+    ins.plot([0, 1], [0, 1], color=pp.color("blue"))
+    assert "overlap" in rules(pp.check(fig))
+
+
+def test_check_quiet_on_clean_grid():
+    fig, axes = pp.grid(2, 2, "double")
+    for ax in axes.flat:
+        ax.plot([0, 1], [0, 1], color=pp.color("blue"))
+        ax.set_xlabel("Time (s)")
+        ax.set_ylabel("Signal (a.u.)")
+    assert pp.check(fig) == []

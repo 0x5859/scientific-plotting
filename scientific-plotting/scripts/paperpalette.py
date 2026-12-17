@@ -237,10 +237,10 @@ TOKENS: dict = {
     "formats": ["pdf", "png"],
     "transparent": False,
     "box_aspect": 0.62,
-    "margins": {"left": 12.5, "right": 3.0, "bottom": 8.5, "top": 2.0},  # mm
-    "gutter": {"w": 12.0, "h": 9.5},  # mm between plot boxes
-    "panel_label_offset": [-11.5, 1.0],  # mm from the box's top-left corner
-    "colorbar": {"pad": 1.5, "width": 2.5, "allowance": 14.0},  # mm
+    "margins": {"left": 12.5, "right": 3.0, "bottom": 9.0, "top": 2.0},  # mm
+    "gutter": {"w": 14.0, "h": 10.5},  # mm between plot boxes
+    "panel_label_offset": [-11.5, 1.5],  # mm from the box's top-left corner
+    "colorbar": {"pad": 1.5, "width": 2.5, "allowance": 16.0},  # mm
     "columns": {"single": 85.0, "onehalf": 120.0, "double": 178.0},  # mm
 }
 
@@ -959,7 +959,7 @@ def callout(ax, xy, xytext, key: str, *, text: str | None = None) -> None:
     """Hollow circle on a point and a dashed arrow from it to ``xytext``."""
     t = current().tokens
     ink = color(key, "ink")
-    size = t["marker_size"] * 1.4
+    size = t["marker_size"]
     ax.plot([xy[0]], [xy[1]], linestyle="none", marker="o", markersize=size,
             markerfacecolor="white", markeredgecolor=ink, markeredgewidth=t["linewidth"],
             zorder=3)
@@ -1076,7 +1076,22 @@ def _check_clip(fig, renderer, issues):
             issues.append(Issue("clip", f"figure text {t.get_text()!r} crosses the canvas edge"))
 
 
+def _axes_texts(ax) -> list:
+    """Text an axes actually draws: drawn tick labels, axis labels, offset text, own texts."""
+    out = []
+    for axis in (ax.xaxis, ax.yaxis):
+        for tick in _ticks_drawn(axis):
+            out.append(tick.label1)
+        for tick in axis._update_ticks() if hasattr(axis, "_update_ticks") else []:
+            if tick.label2.get_visible() and tick.label2.get_text():
+                out.append(tick.label2)
+        out += [axis.label, axis.get_offset_text()]
+    out += list(ax.texts) + [ax.title, ax._left_title, ax._right_title]
+    return [t for t in out if t.get_visible() and t.get_text().strip()]
+
+
 def _check_overlap(fig, renderer, issues):
+    # 1. neighbouring tick labels on one axis
     for ax in _plot_axes(fig):
         for name, axis in (("x", ax.xaxis), ("y", ax.yaxis)):
             boxes = [t.label1.get_window_extent(renderer) for t in _ticks_drawn(axis)]
@@ -1085,6 +1100,22 @@ def _check_overlap(fig, renderer, issues):
                     issues.append(Issue("overlap", f"{name} tick labels overlap: use fewer ticks "
                                                    "or shorter numbers"))
                     break
+    # 2. any two texts from different axes, or a figure text (panel letter) on axes text
+    groups = [(ax, _axes_texts(ax)) for ax in _all_axes(fig) if not _is_decor(ax)]
+    groups.append((None, [t for t in fig.texts if t.get_visible() and t.get_text().strip()]))
+    boxes = [(owner, t, t.get_window_extent(renderer)) for owner, texts in groups for t in texts]
+    reported = set()
+    for i, (oa, ta, ba) in enumerate(boxes):
+        for ob, tb, bb in boxes[i + 1:]:
+            if oa is ob and oa is not None:
+                continue  # same axes: covered above or by layout
+            if ba.overlaps(bb):
+                key = (ta.get_text(), tb.get_text())
+                if key not in reported:
+                    reported.add(key)
+                    issues.append(Issue("overlap", f"{ta.get_text()[:25]!r} overlaps "
+                                                   f"{tb.get_text()[:25]!r}: shorten a label, move "
+                                                   "the inset, or widen the gutter/colorbar allowance"))
 
 
 def _check_fonts(fig, issues):
@@ -1378,8 +1409,8 @@ def _specimen_panels(axes, rng) -> None:
     a.set_xlim(10, 1e5)
     a.set_ylim(-140, 0)
     a.set_xlabel("Frequency offset (Hz)")
-    a.set_ylabel("SSB phase noise (dBc/Hz)")
-    callout(a, (70, float(np.interp(70, fr, packed))), (70, -105), "blue")
+    a.set_ylabel("L(f) (dBc/Hz)")
+    callout(a, (70, float(np.interp(70, fr, packed))), (70, -100), "blue", text="Packaged")
     legend(a, loc="upper right")
     # b: curves with an uncertainty band and a slate fit
     x = np.linspace(0, 10, 200)
@@ -1424,17 +1455,18 @@ def _specimen_panels(axes, rng) -> None:
     violin(h, groups)
     h.set_ylabel("Linewidth (kHz)")
     # i: curve with an inset zoom
-    xi = np.linspace(1540, 1560, 600)
-    yi = 1 - 0.8 / (1 + ((xi - 1550.2) / 0.08) ** 2)
+    xi = np.linspace(-20, 20, 2000)
+    yi = 1 - 0.8 / (1 + (xi / 0.25) ** 2)
     i.plot(xi, yi, color=color("indigo"))
-    i.set_xlabel("Wavelength (nm)")
+    i.set_xlabel("Detuning (GHz)")
     i.set_ylabel("Transmission")
-    i.set_ylim(0, 1.1)
-    ins = inset(i, (0.08, 0.12, 0.38, 0.45))
+    i.set_ylim(0, 1.15)
+    ins = inset(i, (0.17, 0.2, 0.26, 0.4))
     ins.plot(xi, yi, color=color("indigo"))
-    ins.set_xlim(1549.8, 1550.6)
-    ins.set_xticks([1550, 1550.4])
-    ins.set_yticks([0.2, 1.0])
+    ins.set_xlim(-1, 1)
+    ins.set_ylim(0.1, 1.05)
+    ins.set_xticks([-1, 0, 1])
+    ins.set_yticks([0.5, 1.0])
     # j, k: heatmaps with sequential and diverging maps
     gx, gy = np.meshgrid(np.linspace(-2, 2, 60), np.linspace(-2, 2, 60))
     heatmap(j, np.exp(-(gx ** 2 + gy ** 2)) * 30, x=gx[0], y=gy[:, 0], cmap="pp.blue",
@@ -1469,7 +1501,7 @@ def _specimen_figure():
         bh = round(t["box_aspect"] * bw, 1)
         bw_cb = (W - m["left"] - m["right"] - 2 * g["w"] - 3 * cb) / 3
         swatch_h, strip_h, band_gap = 31.0, 8.0, 3.0
-        head = m["top"] + swatch_h + band_gap + strip_h + g["h"] - 2.0
+        head = m["top"] + swatch_h + band_gap + strip_h + 6.0
         H = m["bottom"] + 4 * bh + 3 * g["h"] + head
         fig = _new_figure(W, H)
         content_w = W - m["left"] - m["right"]
