@@ -582,3 +582,156 @@ def cycle(n: int, *, tone: str = "ink", avoid: Sequence[str] | None = None) -> l
 def _fill_cycle(n: int, avoid: Sequence[str] | None = None) -> list[str]:
     """``n`` fill tints for one-off bars/areas (includes white), skipping item families."""
     return [WHITE if f == "white" else FAMILIES[f]["tint"] for f in _pick(FILL_CYCLE, n, avoid)]
+
+
+# ---------------------------------------------------------------------------
+# Layout: figures are sized from the plot box, in millimetres
+# ---------------------------------------------------------------------------
+MM = 1 / 25.4  # inches per mm
+
+
+def _column_mm(width) -> float:
+    cols = current().tokens["columns"]
+    if isinstance(width, str):
+        if width not in cols:
+            raise ValueError(f"width must be one of {sorted(cols)} or a number of mm, not {width!r}")
+        return float(cols[width])
+    return float(width)
+
+
+def _new_figure(w_mm: float, h_mm: float):
+    import matplotlib.pyplot as plt
+
+    return plt.figure(figsize=(w_mm * MM, h_mm * MM))
+
+
+def _add_box(fig, left_mm, bottom_mm, w_mm, h_mm, canvas, *, colorbar=False, **kw):
+    W, H = canvas
+    ax = fig.add_axes((left_mm / W, bottom_mm / H, w_mm / W, h_mm / H), **kw)
+    ax._pp_box = (round(w_mm, 4), round(h_mm, 4))
+    ax._pp_colorbar = colorbar
+    return ax
+
+
+def figure(width: str | float = "single", *, box_h: float | None = None,
+           colorbar: bool = False):
+    """One fixed-box axes. ``width``: column name or mm; ``box_h`` in mm."""
+    fig, axes = grid(1, 1, width, box_h=box_h, colorbar=colorbar, labels=False)
+    return fig, axes[0, 0]
+
+
+def grid(rows: int, cols: int, width: str | float = "double", *, box_h: float | None = None,
+         colorbar: bool = False, sharex: bool = False, sharey: bool = False,
+         labels: bool = True, top: float | None = None):
+    """``rows`` x ``cols`` equal plot boxes with fixed gutters; returns (fig, axes[r, c])."""
+    t = current().tokens
+    m, g = t["margins"], t["gutter"]
+    cb = t["colorbar"]["allowance"] if colorbar else 0.0
+    W = _column_mm(width)
+    bw = (W - m["left"] - m["right"] - (cols - 1) * g["w"] - cols * cb) / cols
+    if bw <= 0:
+        raise ValueError(f"{cols} columns don't fit in {W} mm with the current margins")
+    bh = float(box_h) if box_h is not None else round(t["box_aspect"] * bw, 1)
+    top_mm = t["margins"]["top"] if top is None else float(top)
+    H = m["bottom"] + rows * bh + (rows - 1) * g["h"] + top_mm
+    fig = _new_figure(W, H)
+    axes = np.empty((rows, cols), dtype=object)
+    first = None
+    for r in range(rows):
+        for c in range(cols):
+            share = {}
+            if first is not None:
+                if sharex:
+                    share["sharex"] = first
+                if sharey:
+                    share["sharey"] = first
+            left = m["left"] + c * (bw + cb + g["w"])
+            bottom = m["bottom"] + (rows - 1 - r) * (bh + g["h"])
+            ax = _add_box(fig, left, bottom, bw, bh, (W, H), colorbar=colorbar, **share)
+            if sharex and r < rows - 1:
+                ax.tick_params(labelbottom=False)
+            if sharey and c > 0:
+                ax.tick_params(labelleft=False)
+            axes[r, c] = ax
+            first = first or ax
+    if labels and rows * cols > 1:
+        for i, ax in enumerate(axes.flat):
+            panel_label(ax, "abcdefghijklmnopqrstuvwxyz"[i])
+    return fig, axes
+
+
+def box_mm(ax) -> tuple[float, float] | None:
+    """The (width, height) in mm this axes was created with, or None."""
+    return getattr(ax, "_pp_box", None)
+
+
+def _box_rect_mm(ax) -> tuple[float, float, float, float]:
+    W, H = ax.figure.get_size_inches() / MM
+    x0, y0, w, h = ax.get_position().bounds
+    return x0 * W, y0 * H, w * W, h * H
+
+
+def panel_label(ax, letter: str):
+    """Bold lowercase panel letter at a fixed mm offset from the box's top-left."""
+    t = current().tokens
+    fig = ax.figure
+    W, H = fig.get_size_inches() / MM
+    x, y, _, h = _box_rect_mm(ax)
+    dx, dy = t["panel_label_offset"]
+    return fig.text((x + dx) / W, (y + h + dy) / H, letter, ha="left", va="top",
+                    fontsize=t["panel_label_size"], fontweight="bold")
+
+
+def _is_category_axis(axis) -> bool:
+    from matplotlib.category import StrCategoryLocator
+    from matplotlib.ticker import FixedLocator
+
+    return isinstance(axis.get_major_locator(), (StrCategoryLocator, FixedLocator))
+
+
+def _finish_axis(ax, axis, name: str, t: dict) -> None:
+    from matplotlib.ticker import AutoMinorLocator, LogLocator, NullFormatter, NullLocator
+
+    scale = axis.get_scale()
+    if scale == "log":
+        axis.set_minor_locator(LogLocator(base=10.0, subs=np.arange(2, 10)))
+        axis.set_minor_formatter(NullFormatter())
+    elif scale == "linear":
+        if t["minor_ticks"] and not _is_category_axis(axis):
+            axis.set_minor_locator(AutoMinorLocator(2))
+        else:
+            axis.set_minor_locator(NullLocator())
+    if t["grid"]:
+        ax.grid(True, axis=name, which="major", **GRID_MAJOR)
+        if scale == "log":
+            ax.grid(True, axis=name, which="minor", **GRID_MINOR)
+
+
+def finalize(fig) -> None:
+    """Apply tick, spine, grid and legend rules to every axes (idempotent)."""
+    t = current().tokens
+    for ax in fig.axes:
+        common = dict(direction=t["ticks"], width=t["tick_width"], colors="k")
+        if hasattr(ax, "_colorbar"):  # colorbar axes: keep its tick side
+            ax.tick_params(which="major", length=t["tick_major"], **common)
+            ax.tick_params(which="minor", length=t["tick_minor"], **common)
+            for spine in ax.spines.values():
+                spine.set_linewidth(t["axes_linewidth"])
+            ax._colorbar.outline.set_linewidth(t["axes_linewidth"])
+            ax._colorbar.outline.set_edgecolor("k")
+            continue
+        y_right = ax.yaxis.get_label_position() == "right"
+        x_top = ax.xaxis.get_label_position() == "top"
+        sides = dict(left=not y_right, right=y_right, bottom=not x_top, top=x_top)
+        ax.tick_params(which="major", length=t["tick_major"], **common, **sides)
+        ax.tick_params(which="minor", length=t["tick_minor"], **common, **sides)
+        for spine in ax.spines.values():
+            spine.set_visible(True)
+            spine.set_linewidth(t["axes_linewidth"])
+            spine.set_edgecolor("k")
+        _finish_axis(ax, ax.xaxis, "x", t)
+        _finish_axis(ax, ax.yaxis, "y", t)
+        leg = ax.get_legend()
+        if leg is not None and leg.get_frame_on():
+            leg.get_frame().set_linewidth(t["axes_linewidth"])
+            leg.get_frame().set_edgecolor("k")
