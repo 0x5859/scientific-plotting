@@ -20,11 +20,19 @@ Runtime dependencies: matplotlib, numpy (pandas only for the ``xy`` and
 
 from __future__ import annotations
 
+import copy
+import sys
+import tomllib
+import warnings
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal, Sequence
 
 import matplotlib
 import matplotlib.colors as mcolors
 import numpy as np
+from cycler import cycler
+from matplotlib import font_manager
 
 __version__ = "2.0.0"
 
@@ -199,5 +207,378 @@ def ramp(family: str, n: int, *, lo: float = 0.35, hi: float = 1.0) -> list[str]
     return [_hex(cm(t)[:3]) for t in ts]
 
 
-def use(path=None, *, search=True, **overrides):
+# ---------------------------------------------------------------------------
+# Style tokens
+# ---------------------------------------------------------------------------
+# Sizes in pt unless the name says mm. Kept from v1: Arial/Helvetica 7 pt,
+# 0.5 pt lines and spines, 450 ppi, TrueType embedding. From the curve
+# reference: outward ticks on left + bottom, minor ticks, no grid, framed
+# legend, bold lowercase panel letters.
+TOKENS: dict = {
+    "font_family": ["Arial", "Helvetica"],
+    "font_size": 7.0,
+    "panel_label_size": 10.0,
+    "linewidth": 0.5,
+    "axes_linewidth": 0.5,
+    "tick_major": 3.0,
+    "tick_minor": 1.5,
+    "tick_width": 0.5,
+    "ticks": "out",
+    "minor_ticks": True,
+    "grid": False,
+    "legend_frame": True,
+    "hatch": False,
+    "hatch_linewidth": 0.35,
+    "marker_size": 4.0,
+    "marker_edgewidth": 0.5,
+    "capsize": 2.0,
+    "dpi": 450,
+    "formats": ["pdf", "png"],
+    "transparent": False,
+    "box_aspect": 0.62,
+    "margins": {"left": 11.0, "right": 3.0, "bottom": 8.5, "top": 2.0},  # mm
+    "gutter": {"w": 12.0, "h": 9.5},  # mm between plot boxes
+    "panel_label_offset": [-10.0, 1.0],  # mm from the box's top-left corner
+    "colorbar": {"pad": 1.5, "width": 2.5, "allowance": 14.0},  # mm
+    "columns": {"single": 85.0, "onehalf": 120.0, "double": 178.0},  # mm
+}
+
+# v1's grid, restored by ``grid = true``.
+GRID_MAJOR = {"linestyle": "--", "linewidth": 0.25, "color": "gray", "alpha": 0.5}
+GRID_MINOR = {"linestyle": ":", "linewidth": 0.2, "color": "gray", "alpha": 0.5}
+
+_NESTED = {"margins", "gutter", "colorbar", "columns"}
+_CHOICES = {"ticks": ("in", "out")}
+
+
+class PaperFileError(ValueError):
+    """``paperpalette.toml`` (or a token override) is invalid."""
+
+
+class UnknownItemError(KeyError):
+    """A label was used as an item but is not registered in ``[items]``."""
+
+    def __str__(self) -> str:  # KeyError would show the repr
+        return str(self.args[0]) if self.args else ""
+
+
+# ---------------------------------------------------------------------------
+# The paper: tokens + items, loaded from paperpalette.toml
+# ---------------------------------------------------------------------------
+PAPER_FILE = "paperpalette.toml"
+_ITEM_KEYS = {"family", "linestyle", "marker", "hatch"}
+
+
+@dataclass(frozen=True)
+class Item:
+    label: str
+    family: str
+    linestyle: str = "-"
+    marker: str | None = None
+    hatch: str | None = None
+
+
+@dataclass
+class Paper:
+    name: str
+    path: Path | None
+    tokens: dict
+    items: dict[str, Item] = field(default_factory=dict)
+
+
+def _merge_tokens(base: dict, overrides: dict, where: str) -> dict:
+    tokens = copy.deepcopy(base)
+    for key, value in overrides.items():
+        if key not in TOKENS or key == "columns":
+            allowed = ", ".join(k for k in TOKENS if k != "columns")
+            raise PaperFileError(f"{where}: unknown style key {key!r}; allowed keys: {allowed}")
+        if key in _NESTED:
+            if not isinstance(value, dict) or set(value) - set(TOKENS[key]):
+                raise PaperFileError(f"{where}: {key} takes a table with keys {sorted(TOKENS[key])}")
+            tokens[key].update({k: float(v) for k, v in value.items()})
+        elif key in _CHOICES and value not in _CHOICES[key]:
+            raise PaperFileError(f"{where}: {key} must be one of {_CHOICES[key]}, not {value!r}")
+        elif key == "font_family":
+            tokens[key] = [value] if isinstance(value, str) else list(value)
+        else:
+            tokens[key] = value
+    return tokens
+
+
+def _parse_item(label: str, spec, where: str) -> Item:
+    if isinstance(spec, str):
+        spec = {"family": spec}
+    if not isinstance(spec, dict) or "family" not in spec:
+        raise PaperFileError(f'{where}: item "{label}" needs a family, e.g. "{label}" = "red"')
+    extra = set(spec) - _ITEM_KEYS
+    if extra:
+        raise PaperFileError(f'{where}: item "{label}" has unknown keys {sorted(extra)}; '
+                             f"allowed: {sorted(_ITEM_KEYS)}")
+    family = spec["family"]
+    if family not in FAMILIES or family in RESERVED:
+        usable = [f for f in FAMILIES if f not in RESERVED]
+        why = " (slate is reserved for fits, guides and callouts)" if family in RESERVED else ""
+        raise PaperFileError(f'{where}: item "{label}" uses family {family!r}{why}; '
+                             f"choose from {usable}")
+    return Item(label, family, spec.get("linestyle", "-"), spec.get("marker"), spec.get("hatch"))
+
+
+def _search_paper_file() -> Path | None:
+    starts = []
+    main = sys.modules.get("__main__")
+    main_file = getattr(main, "__file__", None)
+    if main_file:
+        starts.append(Path(main_file).resolve().parent)
+    starts.append(Path.cwd().resolve())
+    for start in starts:
+        for folder in (start, *start.parents):
+            candidate = folder / PAPER_FILE
+            if candidate.is_file():
+                return candidate
     return None
+
+
+def load_paper(path: str | Path | None = None, *, search: bool = True) -> Paper:
+    """Read a paper file; with no path, search beside the script, then the cwd."""
+    if path is None:
+        path = _search_paper_file() if search else None
+        if path is None:
+            return Paper("house", None, copy.deepcopy(TOKENS), {})
+    path = Path(path)
+    if path.is_dir():
+        path = path / PAPER_FILE
+    where = str(path)
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise PaperFileError(f"{where}: not valid TOML ({exc})") from exc
+    unknown = set(data) - {"paper", "style", "items"}
+    if unknown:
+        raise PaperFileError(f"{where}: unknown tables {sorted(unknown)}; use [paper], [style], [items]")
+    meta = data.get("paper", {})
+    tokens = _merge_tokens(TOKENS, data.get("style", {}), where)
+    if "columns" in meta:
+        cols = meta["columns"]
+        if not isinstance(cols, dict) or set(cols) - set(TOKENS["columns"]):
+            raise PaperFileError(f"{where}: columns takes keys {sorted(TOKENS['columns'])}")
+        tokens["columns"].update({k: float(v) for k, v in cols.items()})
+    items: dict[str, Item] = {}
+    cues: dict[tuple, str] = {}
+    for label, spec in data.get("items", {}).items():
+        item = _parse_item(label, spec, where)
+        cue = (item.family, item.linestyle, item.marker, item.hatch)
+        if cue in cues:
+            raise PaperFileError(f'{where}: items "{cues[cue]}" and "{label}" have the same family and cue; '
+                                 "give one a different linestyle, marker or hatch")
+        cues[cue] = label
+        items[label] = item
+    name = meta.get("name") or path.resolve().parent.name
+    return Paper(name, path, tokens, items)
+
+
+# Module state: the active paper, plus colours handed out when there is no file.
+_ACTIVE: Paper | None = None
+_FALLBACK: dict[str, str] = {}
+_WARNED_NO_FILE = False
+
+
+def use(path: str | Path | None = None, *, search: bool = True, **overrides) -> Paper:
+    """Activate a paper (or house defaults) and apply its style to matplotlib."""
+    global _ACTIVE, _WARNED_NO_FILE
+    paper = load_paper(path, search=search)
+    if overrides:
+        paper.tokens = _merge_tokens(paper.tokens, overrides, "use()")
+    _ACTIVE = paper
+    _FALLBACK.clear()
+    _WARNED_NO_FILE = False
+    register_colormaps()
+    apply(paper.tokens)
+    return paper
+
+
+def current() -> Paper:
+    """The active paper; activates one (searching for a paper file) if needed."""
+    return _ACTIVE if _ACTIVE is not None else use()
+
+
+def _font_available(names: Sequence[str]) -> bool:
+    for name in names:
+        try:
+            font_manager.findfont(font_manager.FontProperties(family=name), fallback_to_default=False)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def apply(tokens: dict) -> None:
+    """Set matplotlib rcParams from tokens."""
+    fonts = list(tokens["font_family"])
+    if not _font_available(fonts):
+        warnings.warn(f"none of the fonts {fonts} is installed; text will fall back to "
+                      "DejaVu Sans and check() will report it", UserWarning, stacklevel=3)
+    size = tokens["font_size"]
+    tick_dir = tokens["ticks"]
+    rc = {
+        "font.family": "sans-serif",
+        "font.sans-serif": fonts + ["DejaVu Sans"],
+        "font.size": size,
+        "axes.labelsize": size,
+        "axes.titlesize": size,
+        "xtick.labelsize": size,
+        "ytick.labelsize": size,
+        "legend.fontsize": size,
+        "figure.titlesize": size,
+        "mathtext.fontset": "custom",
+        "mathtext.rm": fonts[0],
+        "mathtext.sf": fonts[0],
+        "mathtext.it": f"{fonts[0]}:italic",
+        "mathtext.bf": f"{fonts[0]}:bold",
+        "axes.unicode_minus": True,
+        "axes.formatter.use_mathtext": True,
+        "text.color": "k",
+        "axes.labelcolor": "k",
+        "axes.edgecolor": "k",
+        "axes.linewidth": tokens["axes_linewidth"],
+        "axes.facecolor": "white",
+        "figure.facecolor": "white",
+        "axes.prop_cycle": cycler(color=[FAMILIES[f]["ink"] for f in CURVE_CYCLE]),
+        "axes.grid": bool(tokens["grid"]),
+        "grid.linestyle": GRID_MAJOR["linestyle"],
+        "grid.linewidth": GRID_MAJOR["linewidth"],
+        "grid.color": GRID_MAJOR["color"],
+        "grid.alpha": GRID_MAJOR["alpha"],
+        "lines.linewidth": tokens["linewidth"],
+        "lines.markersize": tokens["marker_size"],
+        "lines.markeredgewidth": tokens["marker_edgewidth"],
+        "patch.linewidth": tokens["axes_linewidth"],
+        "hatch.linewidth": tokens["hatch_linewidth"],
+        "hatch.color": "k",
+        "errorbar.capsize": tokens["capsize"],
+        "legend.frameon": bool(tokens["legend_frame"]),
+        "legend.fancybox": False,
+        "legend.edgecolor": "k",
+        "legend.facecolor": "white",
+        "legend.framealpha": 1.0,
+        "legend.shadow": False,
+        "legend.handlelength": 2.0,
+        "image.cmap": "pp.blue",
+        "savefig.dpi": tokens["dpi"],
+        "savefig.transparent": bool(tokens["transparent"]),
+        "savefig.bbox": None,
+        "savefig.pad_inches": 0.0,
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
+        "svg.fonttype": "none",
+        "figure.constrained_layout.use": False,
+        "figure.autolayout": False,
+    }
+    for axis in ("x", "y"):
+        rc[f"{axis}tick.direction"] = tick_dir
+        rc[f"{axis}tick.color"] = "k"
+        rc[f"{axis}tick.major.size"] = tokens["tick_major"]
+        rc[f"{axis}tick.minor.size"] = tokens["tick_minor"]
+        rc[f"{axis}tick.major.width"] = tokens["tick_width"]
+        rc[f"{axis}tick.minor.width"] = tokens["tick_width"]
+        rc[f"{axis}tick.minor.visible"] = bool(tokens["minor_ticks"])
+    rc["xtick.top"], rc["xtick.bottom"] = False, True
+    rc["ytick.right"], rc["ytick.left"] = False, True
+    matplotlib.rcParams.update(rc)
+
+
+# ---------------------------------------------------------------------------
+# Items: one colour per recurring thing, for the whole paper
+# ---------------------------------------------------------------------------
+def _item(label: str) -> Item:
+    """The registered item, or (with no paper file) a fallback cycle colour."""
+    global _WARNED_NO_FILE
+    paper = current()
+    if label in paper.items:
+        return paper.items[label]
+    if paper.path is not None:
+        raise UnknownItemError(
+            f'"{label}" is not an item of this paper. Register it in [items] of {paper.path} '
+            f'(e.g. "{label}" = "green") if it recurs across figures, or treat it as a one-off: '
+            "pp.cycle() for unordered series, pp.ramp() for sweeps, slate for fits and guides.")
+    if label not in _FALLBACK:
+        if not _WARNED_NO_FILE:
+            warnings.warn("no paperpalette.toml found: colours are handed out in call order and "
+                          "won't stay fixed across figures. Run `python paperpalette.py init <dir>`.",
+                          UserWarning, stacklevel=3)
+            _WARNED_NO_FILE = True
+        _FALLBACK[label] = CURVE_CYCLE[len(_FALLBACK) % len(CURVE_CYCLE)]
+    return Item(label, _FALLBACK[label])
+
+
+def _check_tone(tone: str) -> None:
+    if tone not in TONES:
+        raise ValueError(f"tone must be one of {TONES}, not {tone!r}")
+
+
+def style(label: str) -> dict:
+    """Line keyword arguments for an item: ``ax.plot(x, y, **pp.style("A"))``."""
+    item = _item(label)
+    tokens = current().tokens
+    fam = FAMILIES[item.family]
+    kw = {"color": fam["ink"], "label": label, "linestyle": item.linestyle,
+          "linewidth": tokens["linewidth"]}
+    if item.marker:
+        kw.update(marker=item.marker, markersize=tokens["marker_size"],
+                  markerfacecolor=fam["tint"], markeredgecolor=fam["ink"],
+                  markeredgewidth=tokens["marker_edgewidth"])
+    return kw
+
+
+def _family_of(key: str) -> str | None:
+    """Family for an item label or a family name; ``None`` if neither."""
+    paper = current()
+    if key in paper.items:
+        return paper.items[key].family
+    if key in FAMILIES or key == "white":
+        return key
+    return None
+
+
+def color(key: str, tone: str = "ink") -> str:
+    """Hex colour for a registered item or a family name, in one tone."""
+    _check_tone(tone)
+    if key == "white":
+        if tone == "ink":
+            raise ValueError('"white" is a fill-only token; use tone="tint" or "pale"')
+        return WHITE
+    if key in FAMILIES and key not in current().items:
+        return FAMILIES[key][tone]
+    return FAMILIES[_item(key).family][tone]
+
+
+def _avoid_families(avoid: Sequence[str] | None) -> set[str]:
+    paper = current()
+    if avoid is None:
+        return {item.family for item in paper.items.values()}
+    out = set()
+    for key in avoid:
+        fam = _family_of(key)
+        if fam is None:
+            raise UnknownItemError(f'avoid: "{key}" is neither an item nor a family')
+        out.add(fam)
+    return out
+
+
+def _pick(pool: Sequence[str], n: int, avoid: Sequence[str] | None) -> list[str]:
+    skip = _avoid_families(avoid)
+    free = [f for f in pool if f not in skip]
+    if n > len(free):
+        raise ValueError(f"only {len(free)} families are free of registered items ({free}); "
+                         "pass avoid=[items drawn in this figure], or use pp.ramp() for ordered series")
+    return free[:n]
+
+
+def cycle(n: int, *, tone: str = "ink", avoid: Sequence[str] | None = None) -> list[str]:
+    """``n`` colours for one-off series, skipping families owned by items."""
+    _check_tone(tone)
+    return [FAMILIES[f][tone] for f in _pick(CURVE_CYCLE, n, avoid)]
+
+
+def _fill_cycle(n: int, avoid: Sequence[str] | None = None) -> list[str]:
+    """``n`` fill tints for one-off bars/areas (includes white), skipping item families."""
+    return [WHITE if f == "white" else FAMILIES[f]["tint"] for f in _pick(FILL_CYCLE, n, avoid)]
