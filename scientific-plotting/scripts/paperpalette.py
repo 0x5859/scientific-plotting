@@ -961,3 +961,278 @@ def callout(ax, xy, xytext, key: str, *, text: str | None = None) -> None:
     if text:
         ax.annotate(text, xy=xytext, xytext=(0, -2), textcoords="offset points",
                     ha="center", va="top")
+
+
+# ---------------------------------------------------------------------------
+# Checks: run before every save
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Issue:
+    rule: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"[{self.rule}] {self.message}"
+
+
+class FigureCheckError(Exception):
+    def __init__(self, issues: list[Issue]):
+        self.issues = issues
+        super().__init__("figure check failed:\n" + "\n".join(f"  {i}" for i in issues))
+
+
+_CLIP_TOL_PT = 0.5
+_LINE_MIN_PT = 0.35
+_FONT_RANGE = (5.0, 10.0)
+
+
+def _palette_rgbs() -> set[tuple[int, int, int]]:
+    hexes = [h for fam in FAMILIES.values() for h in fam.values()] + [WHITE, "#000000"]
+    return {tuple(int(round(v * 255)) for v in mcolors.to_rgb(h)) for h in hexes}
+
+
+_PALETTE_RGB = _palette_rgbs()
+
+
+def _allowed_rgb(rgba) -> bool:
+    if rgba is None or len(rgba) == 4 and rgba[3] == 0:
+        return True
+    r, g, b = (int(round(v * 255)) for v in rgba[:3])
+    return (r, g, b) in _PALETTE_RGB or (abs(r - g) <= 1 and abs(g - b) <= 1)
+
+
+def _rgba_list(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [] if value.lower() == "none" else [mcolors.to_rgba(value)]
+    arr = np.asarray(value, dtype=float)
+    if arr.ndim == 1:
+        return [tuple(arr)] if arr.size in (3, 4) else []
+    return [tuple(row) for row in arr]
+
+
+def _label(artist) -> str:
+    lb = artist.get_label() if hasattr(artist, "get_label") else ""
+    return lb if lb and not lb.startswith("_") else type(artist).__name__
+
+
+def _renderer(fig):
+    fig.draw_without_rendering()
+    if hasattr(fig, "_get_renderer"):
+        return fig._get_renderer()
+    return fig.canvas.get_renderer()
+
+
+def _drawn_texts(fig) -> list:
+    from matplotlib.text import Text
+
+    return [t for t in fig.findobj(Text)
+            if t.get_visible() and t.get_text().strip() and t.figure is fig]
+
+
+def _ticks_drawn(axis) -> list:
+    try:
+        ticks = axis._update_ticks()
+    except Exception:  # private API: degrade quietly
+        return []
+    return [t for t in ticks if t.label1.get_visible() and t.label1.get_text()]
+
+
+def _check_clip(fig, renderer, issues):
+    fb = fig.bbox
+    tol = _CLIP_TOL_PT * fig.dpi / 72
+    def outside(bb):
+        return (bb.x0 < fb.x0 - tol or bb.y0 < fb.y0 - tol or
+                bb.x1 > fb.x1 + tol or bb.y1 > fb.y1 + tol)
+    for ax in fig.axes:
+        bb = ax.get_tightbbox(renderer)
+        if bb is not None and outside(bb):
+            sides = [s for s, bad in (("left", bb.x0 < fb.x0 - tol), ("bottom", bb.y0 < fb.y0 - tol),
+                                      ("right", bb.x1 > fb.x1 + tol), ("top", bb.y1 > fb.y1 + tol)) if bad]
+            mm = max(fb.x0 - bb.x0, fb.y0 - bb.y0, bb.x1 - fb.x1, bb.y1 - fb.y1) / fig.dpi * 25.4
+            issues.append(Issue("clip", f"axes content crosses the canvas edge ({', '.join(sides)}) "
+                                        f"by {mm:.1f} mm: shorten labels, change units or "
+                                        "disable the offset text, or widen the margin"))
+    for t in fig.texts:
+        if t.get_visible() and t.get_text().strip() and outside(t.get_window_extent(renderer)):
+            issues.append(Issue("clip", f"figure text {t.get_text()!r} crosses the canvas edge"))
+
+
+def _check_overlap(fig, renderer, issues):
+    for ax in _all_axes(fig):
+        for name, axis in (("x", ax.xaxis), ("y", ax.yaxis)):
+            boxes = [t.label1.get_window_extent(renderer) for t in _ticks_drawn(axis)]
+            for a, b in zip(boxes, boxes[1:]):
+                if a.overlaps(b):
+                    issues.append(Issue("overlap", f"{name} tick labels overlap: use fewer ticks "
+                                                   "or shorter numbers"))
+                    break
+
+
+def _check_fonts(fig, issues):
+    wanted = {f.lower() for f in current().tokens["font_family"]}
+    seen_bad: set[str] = set()
+    lo, hi = _FONT_RANGE
+    for t in _drawn_texts(fig):
+        path = font_manager.findfont(t.get_fontproperties())
+        family = font_manager.get_font(path).family_name
+        if family.lower() not in wanted and family not in seen_bad:
+            seen_bad.add(family)
+            issues.append(Issue("font", f"text renders in {family}, not {sorted(wanted)} "
+                                        "(font missing, or a fontfamily override)"))
+        size = t.get_fontsize()
+        if not lo <= size <= hi:
+            issues.append(Issue("font_size", f"{t.get_text()[:30]!r} is {size:g} pt; keep text "
+                                             f"within {lo:g}-{hi:g} pt"))
+
+
+def _check_colors(fig, issues):
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.collections import Collection
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    from matplotlib.text import Text
+
+    bad: dict[str, str] = {}
+    for art in fig.findobj(lambda a: isinstance(a, (Line2D, Patch, Collection, Text, ScalarMappable))):
+        if not art.get_visible():
+            continue
+        if isinstance(art, ScalarMappable) and art.get_array() is not None:
+            name = art.get_cmap().name
+            if not name.startswith("pp."):
+                bad.setdefault(f"cmap:{name}", f"{_label(art)} uses colormap {name!r}; "
+                                                "use a palette map (pp.<family>, pp.div)")
+            if not isinstance(art, Line2D):
+                continue
+        if isinstance(art, Line2D):
+            colors = [art.get_color(), art.get_markerfacecolor(), art.get_markeredgecolor()]
+            rgbas = [mcolors.to_rgba(c) for c in colors
+                     if not (isinstance(c, str) and c.lower() == "none")]
+        elif isinstance(art, Patch):
+            rgbas = [art.get_facecolor(), art.get_edgecolor()]
+        elif isinstance(art, Collection):
+            rgbas = _rgba_list(art.get_facecolor()) + _rgba_list(art.get_edgecolor())
+        else:
+            rgbas = [mcolors.to_rgba(art.get_color())]
+        for rgba in rgbas:
+            if not _allowed_rgb(rgba):
+                hx = mcolors.to_hex(rgba).upper()
+                bad.setdefault(hx, f"{_label(art)} uses {hx}, which isn't a palette tone; "
+                                   "use pp.style()/pp.color()/pp.cycle()")
+    issues.extend(Issue("color", msg) for msg in bad.values())
+
+
+def _check_linewidths(fig, issues):
+    from matplotlib.lines import Line2D
+
+    for ax in _all_axes(fig):
+        for art in [*ax.lines, *ax.patches, *ax.collections]:
+            if not isinstance(art, Line2D) and not any(c[3] > 0 for c in _rgba_list(art.get_edgecolor())):
+                continue  # no visible outline
+            thin = [lw for lw in np.atleast_1d(art.get_linewidth()) if 0 < lw < _LINE_MIN_PT]
+            if thin:
+                issues.append(Issue("linewidth", f"{_label(art)} is drawn at {min(thin):g} pt; "
+                                                 f"keep lines at least {_LINE_MIN_PT} pt"))
+
+
+def _check_box(fig, issues):
+    for ax in fig.axes:
+        spec = box_mm(ax)
+        if spec is None:
+            continue
+        _, _, w, h = _box_rect_mm(ax)
+        if abs(w - spec[0]) > 0.1 or abs(h - spec[1]) > 0.1:
+            issues.append(Issue("box", f"plot box is {w:.1f} x {h:.1f} mm, created as "
+                                       f"{spec[0]:.1f} x {spec[1]:.1f} mm (tight_layout, set_position "
+                                       "or a resized canvas breaks the paper's shared box size)"))
+
+
+def _same(c, hx) -> bool:
+    return mcolors.to_hex(c).upper() == hx.upper()
+
+
+def _check_items(fig, issues):
+    from matplotlib.container import BarContainer, ErrorbarContainer
+
+    items = current().items
+    for ax in _all_axes(fig):
+        for line in ax.lines:
+            item = items.get(line.get_label())
+            if item and not _same(line.get_color(), FAMILIES[item.family]["ink"]):
+                issues.append(Issue("item_color", f'"{item.label}" is a {item.family} item but its '
+                                                  "line isn't the family ink"))
+        for coll in ax.collections:
+            item = items.get(coll.get_label())
+            edges = _rgba_list(coll.get_edgecolor())
+            if item and edges and not _same(edges[0], FAMILIES[item.family]["ink"]) and \
+                    not _same(edges[0], "#000000"):
+                issues.append(Issue("item_color", f'"{item.label}" markers should have the '
+                                                  f"{item.family} ink edge"))
+        for cont in ax.containers:
+            item = items.get(cont.get_label())
+            if not item:
+                continue
+            fam = FAMILIES[item.family]
+            if isinstance(cont, BarContainer):
+                if any(not _same(p.get_facecolor(), fam["tint"]) for p in cont.patches):
+                    issues.append(Issue("item_color", f'"{item.label}" bars should be the '
+                                                      f"{item.family} tint"))
+            elif isinstance(cont, ErrorbarContainer) and cont.lines[0] is not None:
+                if not _same(cont.lines[0].get_color(), fam["ink"]):
+                    issues.append(Issue("item_color", f'"{item.label}" error bars should be the '
+                                                      f"{item.family} ink"))
+
+
+def _check_red_green(fig, issues):
+    red, green = FAMILIES["red"]["ink"], FAMILIES["green"]["ink"]
+    for ax in _all_axes(fig):
+        plain = [ln for ln in ax.lines
+                 if ln.get_linestyle() in ("-", "solid") and ln.get_marker() in (None, "None", "", " ")]
+        has_red = any(_same(ln.get_color(), red) for ln in plain)
+        has_green = any(_same(ln.get_color(), green) for ln in plain)
+        if has_red and has_green:
+            issues.append(Issue("red_green", "red and green solid lines share an axes; colour-blind "
+                                             "readers may confuse them: give one a dash or marker"))
+
+
+def check(fig, *, strict: bool = False) -> list[Issue]:
+    """Finish the figure, then report anything that breaks the paper's rules."""
+    finalize(fig)
+    renderer = _renderer(fig)
+    issues: list[Issue] = []
+    _check_clip(fig, renderer, issues)
+    _check_overlap(fig, renderer, issues)
+    _check_fonts(fig, issues)
+    _check_colors(fig, issues)
+    _check_linewidths(fig, issues)
+    _check_box(fig, issues)
+    _check_items(fig, issues)
+    _check_red_green(fig, issues)
+    if strict and issues:
+        raise FigureCheckError(issues)
+    return issues
+
+
+_FORMAT_SUFFIXES = {".pdf", ".png", ".svg", ".eps", ".tif", ".tiff"}
+
+
+def save(fig, stem: str | Path, *, formats: Sequence[str] | None = None,
+         strict: bool = False) -> list[Path]:
+    """Check, then write the fixed canvas in each format (default PDF + PNG at 450 ppi)."""
+    t = current().tokens
+    for issue in check(fig, strict=strict):
+        print(issue, file=sys.stderr)
+    stem = Path(stem)
+    if stem.suffix.lower() in _FORMAT_SUFFIXES:
+        stem = stem.with_suffix("")
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for fmt in formats or t["formats"]:
+        fmt = fmt.lower().lstrip(".")
+        path = stem.parent / f"{stem.name}.{fmt}"
+        meta = {"CreationDate": None} if fmt == "pdf" else None
+        fig.savefig(path, dpi=t["dpi"], bbox_inches=None, pad_inches=0.0,
+                    transparent=bool(t["transparent"]), metadata=meta)
+        paths.append(path)
+    return paths
