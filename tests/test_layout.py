@@ -209,3 +209,45 @@ def test_finalize_wide_log_axis_ticks_every_decade():
     minor = ax.yaxis.get_minorticklocs()
     shown = {round(np.log10(v)) for v in np.concatenate([major, minor]) if 1e-13 <= v <= 1.0}
     assert set(range(-13, 1)) <= shown  # every decade has a tick, labelled or not
+
+
+def _labelled_ticks(axis):
+    lo, hi = sorted(axis.get_view_interval())
+    out = []
+    for locs, fmt in ((axis.get_majorticklocs(), axis.get_major_formatter()),
+                      (axis.get_minorticklocs(), axis.get_minor_formatter())):
+        locs = [v for v in locs if lo <= v <= hi]
+        fmt.set_locs(locs)
+        out += [fmt(v, i) for i, v in enumerate(locs) if fmt(v, i)]
+    return out
+
+
+def test_finalize_narrow_log_axis_keeps_labels():
+    for lo, hi in ((2, 8), (1500, 1600)):
+        fig, ax = pp.figure()
+        ax.plot([lo, hi], [0, 1])
+        ax.set_xscale("log")
+        ax.set_xlim(lo, hi)
+        pp.finalize(fig)
+        fig.draw_without_rendering()
+        assert len(_labelled_ticks(ax.xaxis)) >= 2, (lo, hi)
+
+
+def test_finalize_keeps_minor_ticks_with_explicit_numeric_ticks():
+    fig, ax = pp.figure()
+    ax.plot([0, 1], [0, 100])
+    ax.set_yticks([0, 50, 100])
+    pp.finalize(fig)
+    assert isinstance(ax.yaxis.get_minor_locator(), AutoMinorLocator)
+
+
+def test_finalize_no_minor_ticks_between_labelled_categories():
+    fig, ax = pp.figure()
+    pp.bars(ax, ["M1", "M2", "M3"], {"Ours": [1, 2, 3]})
+    pp.finalize(fig)
+    assert isinstance(ax.xaxis.get_minor_locator(), NullLocator)
+    fig, ax = pp.figure()
+    ax.plot([0, 1, 2], [1, 2, 3], color=pp.color("blue"))
+    ax.set_xticks([0, 1, 2], ["low", "mid", "high"])
+    pp.finalize(fig)
+    assert isinstance(ax.xaxis.get_minor_locator(), NullLocator)

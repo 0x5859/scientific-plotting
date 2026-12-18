@@ -7,14 +7,17 @@ the figures rebuild from the paper alone.
 
 Typical use::
 
+    from pathlib import Path
     import paperpalette as pp
+
+    OUT = Path(__file__).resolve().parent / "output"
     pp.use()                                   # finds paperpalette.toml
     fig, ax = pp.figure("single")              # fixed plot-box size
     ax.plot(x, y, **pp.style("w/ packaging"))  # colour fixed for the paper
     pp.legend(ax)
-    pp.save(fig, "output/fig2_phase_noise")    # checks, then PDF + PNG
+    pp.save(fig, OUT / "fig2_phase_noise")     # checks, then PDF + PNG
 
-Runtime dependencies: matplotlib, numpy (pandas only for the ``xy`` and
+Requires Python 3.11+, matplotlib 3.9+ and numpy (pandas only for the ``xy`` and
 ``transmission`` CLI commands).
 """
 
@@ -23,8 +26,12 @@ from __future__ import annotations
 import copy
 import shutil
 import sys
-import tomllib
 import warnings
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+    raise SystemExit("paperpalette needs Python 3.11 or newer (and matplotlib 3.9 or newer)") from None
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Sequence
@@ -297,10 +304,27 @@ def _merge_tokens(base: dict, overrides: dict, where: str) -> dict:
             if not isinstance(value, dict) or set(value) - set(TOKENS[key]):
                 raise PaperFileError(f"{where}: {key} takes a table with keys {sorted(TOKENS[key])}")
             tokens[key].update({k: float(v) for k, v in value.items()})
-        elif key in _CHOICES and value not in _CHOICES[key]:
-            raise PaperFileError(f"{where}: {key} must be one of {_CHOICES[key]}, not {value!r}")
-        elif key == "font_family":
-            tokens[key] = [value] if isinstance(value, str) else list(value)
+        elif key in _CHOICES:
+            if value not in _CHOICES[key]:
+                raise PaperFileError(f"{where}: {key} must be one of {_CHOICES[key]}, not {value!r}")
+            tokens[key] = value
+        elif key in ("font_family", "formats"):
+            value = [value] if isinstance(value, str) else value
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise PaperFileError(f"{where}: {key} takes a string or a list of strings")
+            tokens[key] = list(value)
+        elif isinstance(TOKENS[key], bool):
+            if not isinstance(value, bool):
+                raise PaperFileError(f"{where}: {key} must be true or false, not {value!r}")
+            tokens[key] = value
+        elif isinstance(TOKENS[key], (int, float)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise PaperFileError(f"{where}: {key} must be a number, not {value!r}")
+            tokens[key] = type(TOKENS[key])(value)
+        elif isinstance(TOKENS[key], list):
+            if not isinstance(value, list) or not all(isinstance(v, (int, float)) for v in value):
+                raise PaperFileError(f"{where}: {key} takes a list of numbers")
+            tokens[key] = [float(v) for v in value]
         else:
             tokens[key] = value
     return tokens
@@ -436,6 +460,7 @@ def apply(tokens: dict) -> None:
         "mathtext.it": f"{fonts[0]}:italic",
         "mathtext.bf": f"{fonts[0]}:bold",
         "mathtext.cal": fonts[0],
+        "mathtext.default": "regular",
         "axes.unicode_minus": True,
         "axes.formatter.use_mathtext": True,
         "text.color": "k",
@@ -687,14 +712,18 @@ def panel_label(ax, letter: str):
 
 
 def _is_category_axis(axis) -> bool:
+    """Categories (strings, or fixed ticks with their own labels): no minor ticks between them."""
     from matplotlib.category import StrCategoryLocator
-    from matplotlib.ticker import FixedLocator
+    from matplotlib.ticker import FixedLocator, LogFormatter, ScalarFormatter
 
-    return isinstance(axis.get_major_locator(), (StrCategoryLocator, FixedLocator))
+    loc, fmt = axis.get_major_locator(), axis.get_major_formatter()
+    labels_given = not isinstance(fmt, (ScalarFormatter, LogFormatter))  # set_ticks(..., labels)
+    return isinstance(loc, StrCategoryLocator) or (isinstance(loc, FixedLocator) and labels_given)
 
 
 def _finish_axis(ax, axis, name: str, t: dict) -> None:
-    from matplotlib.ticker import AutoMinorLocator, LogLocator, NullFormatter, NullLocator
+    from matplotlib.ticker import (AutoMinorLocator, LogFormatterSciNotation, LogLocator,
+                                   NullFormatter, NullLocator)
 
     scale = axis.get_scale()
     if scale == "log":
@@ -705,7 +734,10 @@ def _finish_axis(ax, axis, name: str, t: dict) -> None:
             axis.set_minor_locator(LogLocator(base=10.0, subs=(1.0,), numticks=999))
         else:
             axis.set_minor_locator(LogLocator(base=10.0, subs=np.arange(2, 10)))
-        axis.set_minor_formatter(NullFormatter())
+        if len(major) < 2:  # under ~one decade: label minor ticks or the axis has no numbers
+            axis.set_minor_formatter(LogFormatterSciNotation(labelOnlyBase=False))
+        else:
+            axis.set_minor_formatter(NullFormatter())
     elif scale == "linear":
         if t["minor_ticks"] and not _is_category_axis(axis):
             axis.set_minor_locator(AutoMinorLocator(2))
@@ -839,11 +871,36 @@ def scatter(ax, x, y, key: str, *, label: str | None = None, size: float | None 
                       linewidths=t["marker_edgewidth"], label=label, **kw)
 
 
-def _fills(labels: Sequence[str]) -> list[tuple[str, str]]:
-    """(hex, family) per label: items keep their tint, one-offs take the fill cycle."""
+def _figure_item_families(fig) -> set[str]:
+    """Families of registered items already drawn anywhere in ``fig``."""
+    items = current().items
+    out = set()
+    for ax in _all_axes(fig):
+        arts = [*ax.lines, *ax.collections, *ax.containers]
+        out |= {items[a.get_label()].family for a in arts if a.get_label() in items}
+    return out
+
+
+def _fills(labels: Sequence[str], fig=None) -> list[tuple[str, str]]:
+    """(hex, family) per label: items keep their tint, one-offs take the fill cycle.
+
+    One-offs prefer families no item owns; when items own them all, they use families
+    not drawn in this figure (the spec's rule), else raise.
+    """
     paper = current()
     one_offs = [lb for lb in labels if lb not in paper.items]
-    free = iter(_pick(FILL_CYCLE, len(one_offs), None))
+    try:
+        picked = _pick(FILL_CYCLE, len(one_offs), None)
+    except ValueError:
+        drawn = {paper.items[lb].family for lb in labels if lb in paper.items}
+        if fig is not None:
+            drawn |= _figure_item_families(fig)
+        free_fams = [f for f in FILL_CYCLE if f not in drawn]
+        if len(one_offs) > len(free_fams):
+            raise ValueError(f"{len(one_offs)} one-off groups but only {len(free_fams)} colour "
+                             "families are free in this figure; register some as items") from None
+        picked = free_fams[:len(one_offs)]
+    free = iter(picked)
     out = []
     for lb in labels:
         if lb in paper.items:
@@ -856,11 +913,11 @@ def _fills(labels: Sequence[str]) -> list[tuple[str, str]]:
 
 
 def _hatch_for(label: str, family: str, hatch: bool | None) -> str | None:
-    on = current().tokens["hatch"] if hatch is None else hatch
-    if not on:
-        return None
     item = current().items.get(label)
-    return item.hatch if item and item.hatch else HATCHES[family]
+    if item and item.hatch:  # an item's own hatch is its cue: always drawn
+        return item.hatch
+    on = current().tokens["hatch"] if hatch is None else hatch
+    return HATCHES[family] if on else None
 
 
 def bars(ax, categories: Sequence[str], series, *, stacked: bool = False,
@@ -868,7 +925,7 @@ def bars(ax, categories: Sequence[str], series, *, stacked: bool = False,
     """Grouped (default) or stacked bars: tint fill, black 0.5 pt outline."""
     t = current().tokens
     labels = list(series)
-    fills = _fills(labels)
+    fills = _fills(labels, ax.figure)
     x = np.arange(len(categories), dtype=float)
     n = len(labels)
     w = width if stacked else width / n
@@ -896,8 +953,8 @@ def hist(ax, data, key: str, *, bins="auto", label: str | None = None, **kw):
                    edgecolor="k", linewidth=t["axes_linewidth"], label=label, **kw)
 
 
-def _group_fills(groups) -> list[str]:
-    return [fill for fill, _ in _fills(list(groups))]
+def _group_fills(groups, fig=None) -> list[str]:
+    return [fill for fill, _ in _fills(list(groups), fig)]
 
 
 def boxplot(ax, groups, **kw):
@@ -912,7 +969,7 @@ def boxplot(ax, groups, **kw):
                        medianprops=line, whiskerprops=line, capprops=line,
                        flierprops={"marker": "o", "markersize": 2.5, "markerfacecolor": "none",
                                    "markeredgecolor": "k", "markeredgewidth": lw}, **kw)
-    for box, fill in zip(parts["boxes"], _group_fills(groups)):
+    for box, fill in zip(parts["boxes"], _group_fills(groups, ax.figure)):
         box.set_facecolor(fill)
     return parts
 
@@ -923,7 +980,7 @@ def violin(ax, groups, **kw):
     lw = t["axes_linewidth"]
     parts = ax.violinplot([np.asarray(v, dtype=float) for v in groups.values()],
                           showmeans=False, showmedians=True, showextrema=False, **kw)
-    for body, fill in zip(parts["bodies"], _group_fills(groups)):
+    for body, fill in zip(parts["bodies"], _group_fills(groups, ax.figure)):
         body.set_facecolor(fill)
         body.set_edgecolor("k")
         body.set_linewidth(lw)
@@ -1085,12 +1142,20 @@ def _check_clip(fig, renderer, issues):
     for t in fig.texts:
         if t.get_visible() and t.get_text().strip() and outside(t.get_window_extent(renderer)):
             issues.append(Issue("clip", f"figure text {t.get_text()!r} crosses the canvas edge"))
+    for leg in fig.legends:
+        if leg.get_visible() and outside(leg.get_window_extent(renderer)):
+            issues.append(Issue("clip", "a figure legend crosses the canvas edge: place it inside "
+                                        "an axes with pp.legend(ax, ...)"))
 
 
 def _axes_texts(ax) -> list:
     """Text an axes actually draws: drawn tick labels, axis labels, offset text, own texts."""
     out = []
+    if not ax.axison:
+        return [t for t in ax.texts if t.get_visible() and t.get_text().strip()]
     for axis in (ax.xaxis, ax.yaxis):
+        if not axis.get_visible():
+            continue
         for tick in _ticks_drawn(axis):
             out.append(tick.label1)
         for tick in axis._update_ticks() if hasattr(axis, "_update_ticks") else []:
@@ -1101,10 +1166,18 @@ def _axes_texts(ax) -> list:
     return [t for t in out if t.get_visible() and t.get_text().strip()]
 
 
+def _plain(text) -> str:
+    """Readable text for messages ($\\mathdefault{0.5}$ -> 0.5)."""
+    s = text.get_text().replace("$", "").replace("\\mathdefault", "").replace("{", "").replace("}", "")
+    return s[:25]
+
+
 def _check_overlap(fig, renderer, issues):
     # 1. neighbouring tick labels on one axis
     for ax in _plot_axes(fig):
         for name, axis in (("x", ax.xaxis), ("y", ax.yaxis)):
+            if not (ax.axison and axis.get_visible()):
+                continue
             boxes = [t.label1.get_window_extent(renderer) for t in _ticks_drawn(axis)]
             for a, b in zip(boxes, boxes[1:]):
                 if a.overlaps(b):
@@ -1124,8 +1197,8 @@ def _check_overlap(fig, renderer, issues):
                 key = (ta.get_text(), tb.get_text())
                 if key not in reported:
                     reported.add(key)
-                    issues.append(Issue("overlap", f"{ta.get_text()[:25]!r} overlaps "
-                                                   f"{tb.get_text()[:25]!r}: shorten a label, move "
+                    issues.append(Issue("overlap", f"{_plain(ta)!r} overlaps "
+                                                   f"{_plain(tb)!r}: shorten a label, move "
                                                    "the inset, or widen the gutter/colorbar allowance"))
 
 
@@ -1209,6 +1282,10 @@ def _check_box(fig, issues):
                                        "or a resized canvas breaks the paper's shared box size)"))
 
 
+def _dash(style) -> str:
+    return {"solid": "-", "dashed": "--", "dotted": ":", "dashdot": "-."}.get(style, style)
+
+
 def _same(c, hx) -> bool:
     return mcolors.to_hex(c).upper() == hx.upper()
 
@@ -1220,9 +1297,16 @@ def _check_items(fig, issues):
     for ax in _plot_axes(fig):
         for line in ax.lines:
             item = items.get(line.get_label())
-            if item and not _same(line.get_color(), FAMILIES[item.family]["ink"]):
+            if not item:
+                continue
+            if not _same(line.get_color(), FAMILIES[item.family]["ink"]):
                 issues.append(Issue("item_color", f'"{item.label}" is a {item.family} item but its '
                                                   "line isn't the family ink"))
+            elif _dash(line.get_linestyle()) != _dash(item.linestyle) or (
+                    item.marker and line.get_marker() != item.marker):
+                issues.append(Issue("item_color", f'"{item.label}" is drawn without its cue '
+                                                  f"(linestyle {item.linestyle!r}, marker {item.marker!r}); "
+                                                  "use **pp.style(label)"))
         for coll in ax.collections:
             item = items.get(coll.get_label())
             edges = _rgba_list(coll.get_edgecolor())

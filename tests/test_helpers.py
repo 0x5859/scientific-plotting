@@ -176,3 +176,25 @@ def test_legend_framed(paper):
     assert leg.get_frame().get_linewidth() == 0.5
     assert hexof(leg.get_frame().get_edgecolor()) == "#000000"
     assert leg.get_frame_on()
+
+
+def test_hatch_only_item_cue_drawn_without_token(tmp_path):
+    (tmp_path / "paperpalette.toml").write_text(
+        '[items]\n"A" = "red"\n"B" = { family = "red", hatch = "//" }\n')
+    pp.use(tmp_path)
+    fig, ax = pp.figure()
+    a, b = pp.bars(ax, ["m"], {"A": [1], "B": [2]})
+    assert not a.patches[0].get_hatch()
+    assert b.patches[0].get_hatch() == "//"
+
+
+def test_bars_one_offs_when_items_own_every_family(tmp_path):
+    items = "".join(f'"{f}-item" = "{f}"\n' for f in pp.CURVE_CYCLE)
+    (tmp_path / "paperpalette.toml").write_text("[items]\n" + items)
+    pp.use(tmp_path)
+    fig, ax = pp.figure()
+    p, q = pp.bars(ax, ["m"], {"p": [1], "q": [2]})
+    assert p.patches[0].get_facecolor() != q.patches[0].get_facecolor()
+    fig, ax = pp.figure()
+    parts = pp.boxplot(ax, {"g1": [1, 2, 3], "g2": [2, 3, 4]})
+    assert len(parts["boxes"]) == 2

@@ -82,8 +82,11 @@ Behind the scenes the skill:
 3. Writes one script per figure:
 
    ```python
+   from pathlib import Path
+
    import paperpalette as pp
 
+   OUT = Path(__file__).resolve().parent / "output"
    pp.use()
    fig, ax = pp.figure("single")
    ax.plot(f, L, **pp.style("RIO laser"))
@@ -91,7 +94,7 @@ Behind the scenes the skill:
    ax.set_xlabel("Offset frequency (Hz)")
    ax.set_ylabel("Phase noise (dBc/Hz)")
    pp.legend(ax)
-   pp.save(fig, "output/fig1_phase_noise")
+   pp.save(fig, OUT / "fig1_phase_noise")
    ```
 
 ## Example: the demo paper
@@ -127,6 +130,11 @@ figures share the same box rules.
 Kept from v1: Arial/Helvetica at 7 pt, 0.5 pt lines and spines, PDF + PNG at 450 ppi,
 TrueType font embedding, sentence-case labels, no titles, and the red `#9B2629` / blue
 `#2166AC` curve colours.
+
+## Requirements
+
+Python 3.11+, matplotlib 3.9+ and numpy; pandas only for the `xy` and `transmission`
+commands.
 
 ## Development
 

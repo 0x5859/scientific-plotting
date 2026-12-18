@@ -2,7 +2,7 @@
 
 Each recipe below assumes `import paperpalette as pp`, an earlier `pp.use()`, and axes from
 `pp.figure()` or `pp.grid()`. `key` means an item label or a family name. Every helper
-returns the matplotlib object it draws, so you can adjust it further.
+except `callout` returns the matplotlib object it draws, so you can adjust it further.
 
 ## Contents
 
@@ -95,6 +95,8 @@ im, cbar = pp.heatmap(ax, Z, x=xs, y=ys, cmap="pp.blue", label="Power (dB)")
 im, cbar = pp.heatmap(ax, D, cmap="pp.div", vmin=-v, vmax=v, label="Detuning (GHz)")
 ```
 
+- Without `x`/`y`, the array is drawn with `origin="lower"`: row 0 at the bottom, like a
+  plot, not an image. Pass both `x` and `y` for physical coordinates.
 - Every figure made with `colorbar=True` in the paper has the same box size.
 - In a `pp.grid(..., colorbar=True)`, every panel reserves the allowance, so the panels stay
   equal.

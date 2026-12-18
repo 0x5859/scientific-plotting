@@ -199,3 +199,16 @@ def test_use_overrides(tmp_path):
 def test_current_returns_active_paper(tmp_path):
     paper = pp.use(write_paper(tmp_path, '[items]\n"a" = "red"\n'))
     assert pp.current() is paper
+
+
+def test_apply_sets_upright_math_text():
+    assert mpl.rcParams["mathtext.default"] == "regular"
+
+
+def test_token_types_validated(tmp_path):
+    f = write_paper(tmp_path / "ok", '[style]\nformats = "pdf"\n')
+    assert pp.load_paper(f).tokens["formats"] == ["pdf"]
+    for body in ('hatch = "false"', 'font_size = "big"', "ticks = 3", "grid = 1"):
+        g = write_paper(tmp_path / body.split()[0], f"[style]\n{body}\n")
+        with pytest.raises(pp.PaperFileError):
+            pp.load_paper(g)

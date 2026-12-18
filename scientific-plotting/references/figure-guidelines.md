@@ -41,7 +41,7 @@
 ## Typography
 
 - Use Arial or Helvetica. Without them, `pp.use()` warns and `check` reports `font`.
-- Use one font family across axes labels, ticks, legends, and annotations; math text also renders in the text font.
+- Use one font family across axes labels, ticks, legends, and annotations. Math letters render upright in the text font, but math-mode symbols (`$^\circ$`, `\sqrt`, `\pm`) fall back to Computer Modern: write units and symbols as Unicode (`°C`, `µm`, `±`, `×`).
 - Default to 7 pt text at the final printed size unless the venue requires a larger minimum (`[style] font_size = 8`). Keep all text within 5–10 pt.
 - Panel letters are bold lowercase (`a`, `b`, …) at 10 pt, placed by `pp.grid` or `pp.panel_label`.
 - Write x-axis and y-axis labels in sentence case: capitalize only the first word unless a symbol, acronym, or unit requires its conventional casing.

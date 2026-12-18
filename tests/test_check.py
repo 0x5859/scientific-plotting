@@ -236,3 +236,27 @@ def test_save_restores_canvas_after_backend_rounding(paper, tmp_path):
     pp.save(fig, tmp_path / "r", formats=["png"])
     with Image.open(tmp_path / "r.png") as im:
         assert abs(im.size[0] - W * 450) <= 1 and abs(im.size[1] - H * 450) <= 1
+
+
+def test_twinx_has_no_phantom_overlap(paper):
+    fig, ax = good_figure()
+    twin = ax.twinx()
+    twin.plot([0, 10], [0, 5], color=pp.color("slate"), linestyle="--")
+    twin.set_ylabel("Other (a.u.)")
+    assert "overlap" not in rules(pp.check(fig))
+
+
+def test_check_flags_clipped_figure_legend(paper):
+    fig, ax = pp.figure()
+    ax.plot([0, 1], [0, 1], **pp.style("A"))
+    fig.legend(loc=(0.95, 0.95))
+    assert "clip" in rules(pp.check(fig))
+
+
+def test_check_flags_item_drawn_without_its_cue(tmp_path):
+    (tmp_path / "paperpalette.toml").write_text(
+        '[items]\n"A" = "red"\n"B" = { family = "red", linestyle = "--" }\n')
+    pp.use(tmp_path)
+    fig, ax = pp.figure()
+    ax.plot([0, 1], [0, 1], color=pp.color("B"), label="B")
+    assert "item_color" in rules(pp.check(fig))

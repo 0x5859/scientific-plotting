@@ -13,7 +13,8 @@ library, `scripts/paperpalette.py`, copied into the paper's figures folder, plus
 colour each recurring item gets in every figure. Change presentation, never the analysis.
 
 Not for: schematic diagrams, 3D or interactive plots. If the only input is a raster image,
-restyle conservatively and say the data can't be recovered from pixels.
+restyle conservatively and say the data can't be recovered from pixels. Needs Python 3.11+
+and matplotlib 3.9+ (use the project's environment, e.g. `uv run`).
 
 ## Workflow
 
@@ -89,7 +90,9 @@ restyle conservatively and say the data can't be recovered from pixels.
   no grid (a paper can restore the light v1 grid with `[style] grid = true`).
 - Framed legend (0.5 pt black, square corners), or direct labels for two or three series.
   Keep the legend in the same corner across a paper's figures when the data allows.
-- Sentence-case axis labels with units in parentheses; no titles inside the figure.
+- Sentence-case axis labels with units in parentheses; no titles inside the figure. Write
+  units and symbols as Unicode (`°C`, `µm`, `±`, `×`): math-mode symbols such as `$^\circ$`
+  fall back to a non-Arial font.
 - Widths: `single` 85 mm, `onehalf` 120 mm, `double` 178 mm unless `[paper] columns` says
   otherwise. Same width ⇒ same plot box, so panels across the paper line up.
 - Bars: tint fill, black 0.5 pt outline, plain (hatching via `[style] hatch = true` for
