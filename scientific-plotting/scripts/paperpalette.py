@@ -604,7 +604,9 @@ def _column_mm(width) -> float:
 def _new_figure(w_mm: float, h_mm: float):
     import matplotlib.pyplot as plt
 
-    return plt.figure(figsize=(w_mm * MM, h_mm * MM))
+    fig = plt.figure(figsize=(w_mm * MM, h_mm * MM))
+    fig._pp_canvas = (w_mm, h_mm)  # restored by finalize(): GUI backends round to pixels
+    return fig
 
 
 def _add_box(fig, left_mm, bottom_mm, w_mm, h_mm, canvas, *, colorbar=False, **kw):
@@ -731,6 +733,9 @@ def _is_decor(ax) -> bool:
 def finalize(fig) -> None:
     """Apply tick, spine, grid and legend rules to every axes (idempotent)."""
     t = current().tokens
+    canvas = getattr(fig, "_pp_canvas", None)
+    if canvas is not None:
+        fig.set_size_inches(canvas[0] * MM, canvas[1] * MM, forward=False)
     for ax in _all_axes(fig):
         if _is_decor(ax):
             continue

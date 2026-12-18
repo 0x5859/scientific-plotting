@@ -108,3 +108,9 @@ def test_transmission_cli(tmp_path):
     bad = write_csv(tmp_path / "b.csv", "x,y", [(1, 2)])
     with pytest.raises(SystemExit, match="Wavelength"):
         pp.main(["transmission", str(bad), "--output-stem", str(tmp_path / "b")])
+
+
+def test_demo_copies_match_library():
+    root = MODULE.parents[2]
+    for copy in (root / "demo" / "scripts" / "paperpalette.py", root / "demo" / "paper" / "paperpalette.py"):
+        assert copy.read_text() == MODULE.read_text(), f"{copy} is stale: re-run init --force"

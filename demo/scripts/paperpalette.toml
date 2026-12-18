@@ -1,0 +1,16 @@
+# paperpalette.toml - one figure style for this paper.
+# Figure scripts in or below this folder pick it up with pp.use().
+
+[paper]
+name = "Demo paper: two 1550 nm lasers"
+# Column widths of the target journal in mm (defaults: 85 / 120 / 178).
+# columns = { single = 85, onehalf = 120, double = 178 }
+
+[style]
+# Override house tokens only when the venue requires it, e.g.:
+# font_size = 8
+
+[items]
+# Things that recur across figures, each pinned to one colour family.
+"RIO laser" = "red"
+"TOPTICA laser" = "blue"

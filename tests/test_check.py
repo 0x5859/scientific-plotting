@@ -225,3 +225,14 @@ def test_check_quiet_on_clean_grid():
         ax.set_xlabel("Time (s)")
         ax.set_ylabel("Signal (a.u.)")
     assert pp.check(fig) == []
+
+
+def test_save_restores_canvas_after_backend_rounding(paper, tmp_path):
+    # Interactive backends (e.g. macOS) round the canvas to whole device pixels.
+    fig, ax = good_figure()
+    W, H = fig.get_size_inches()
+    fig.set_size_inches(W - 0.004, H - 0.006, forward=False)
+    assert "box" not in rules(pp.check(fig))
+    pp.save(fig, tmp_path / "r", formats=["png"])
+    with Image.open(tmp_path / "r.png") as im:
+        assert abs(im.size[0] - W * 450) <= 1 and abs(im.size[1] - H * 450) <= 1
