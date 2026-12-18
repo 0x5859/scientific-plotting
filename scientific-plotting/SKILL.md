@@ -1,59 +1,116 @@
 ---
 name: scientific-plotting
-description: Create, restyle, and export publication-quality scientific figures from raw data or existing charts. Use when Codex needs to turn CSV or tabular results into a clean paper-ready plot, improve the styling of an existing figure, fix labels/fonts/spacing, standardize multi-panel layouts, or export plots as SVG, PDF, EPS, or PNG. Typical triggers include "make this figure cleaner for a paper", "improve the styling of this plot", "turn this data into a scientific plot", and Chinese requests such as "把这张图整理得更适合论文", "美化这张图", or "用这份数据画科研图".
+description: Use when making, restyling or exporting figures for a research paper, thesis or report - turning CSV or tabular data into plots, cleaning up an existing matplotlib figure, fixing fonts, labels, spacing or colours, laying out multi-panel figures, keeping figures consistent across a paper, or exporting PDF, PNG, SVG or EPS. Triggers include "make this figure cleaner for a paper", "improve the styling of this plot", "turn this data into a scientific plot", "make all my figures match", and Chinese requests such as "把这张图整理得更适合论文", "美化这张图", or "用这份数据画科研图".
 ---
 
 # Scientific Plotting
 
 ## Overview
 
-Produce standard, repeatable scientific figures that are easy to read at paper scale, conservative in styling, and straightforward to regenerate from code. Prefer the simplest plot that supports the scientific claim, then make typography, spacing, and export quality consistent.
+Every figure in a paper should look like one hand made it. This skill does that with one
+library, `scripts/paperpalette.py`, copied into the paper's figures folder, plus a per-paper
+`paperpalette.toml`. Together they fix the plot-box size in millimetres, the palette, and the
+colour each recurring item gets in every figure. Change presentation, never the analysis.
+
+Not for: schematic diagrams, 3D or interactive plots. If the only input is a raster image,
+restyle conservatively and say the data can't be recovered from pixels.
 
 ## Workflow
 
-### Inspect the task
+1. **Find or set up the paper folder.** Look for `paperpalette.toml` in the figures folder or
+   above it. If there is none, run
+   `python <this skill>/scripts/paperpalette.py init <paper>/figures --name "<paper title>"`.
+   If a `paperpalette.py` copy already exists there, compare versions (`python <copy> --version`
+   against the skill's). When the skill's is newer, tell the user and ask before
+   `init --force`: an upgrade can change how existing figures look.
+2. **Register items before plotting.** An *item* is anything that recurs across figures: a
+   device, sample, method, condition. Add it to `[items]` under its exact legend text, with a
+   family from `red`, `blue`, `amber`, `green`, `indigo`. If the user has a preferred mapping,
+   use it; otherwise state the mapping you chose. Not items:
+   - an ordered sweep (temperatures, powers, samples 1–5) → `pp.ramp(family, n)`;
+   - unordered one-off series → `pp.cycle(n)` (skips families items own);
+   - fits, theory, guides, reference lines → `pp.color("slate")`, which no item may use.
+3. **One script per figure, beside the toml:**
 
-Identify whether the user wants a new plot, a restyle of an existing figure, a multi-panel composition, or an export-only cleanup. Check the available inputs first: raw data, plotting code, notebook, raster image, or vector source.
+   ```python
+   import paperpalette as pp
 
-If the user only provides an image, improve presentation conservatively and state that the underlying data cannot be recovered faithfully from pixels alone.
+   pp.use()                                    # finds paperpalette.toml (here or above), applies it
+   fig, ax = pp.figure("single")               # or pp.grid(rows, cols, "double")
+   for label in ("RIO laser", "TOPTICA laser"):
+       f, L = load(label)
+       ax.plot(f, L, **pp.style(label))        # ink colour + legend label, fixed for the paper
+   ax.set_xscale("log")
+   ax.set_xlabel("Offset frequency (Hz)")      # sentence case, unit in parentheses
+   ax.set_ylabel("Phase noise (dBc/Hz)")
+   pp.legend(ax, loc="upper right")
+   pp.save(fig, "output/fig1_phase_noise")     # checks, then PDF + PNG at 450 ppi
+   ```
 
-### Choose the figure form
+4. **Pick the encoding** with [references/plot-types.md](references/plot-types.md): one
+   recipe per helper (bands, error bars, scatter, bars, histograms, box/violin, heatmaps,
+   insets, callouts).
+5. **Fix every issue `save()` prints** (`[rule] message`), then save again. See the table below.
+6. **Open the PNG and look.** The check can't see text or legends lying on data lines; move
+   insets, legends and annotations off the data yourself.
+7. **Deliver** the script(s), the PDF + PNG, the item mapping, and every assumption that
+   affects interpretation: units, normalisation, averaging (e.g. dB vs linear mean),
+   smoothing, excluded ranges, chosen width.
 
-Choose the smallest honest visual encoding that communicates the result. Use [references/figure-guidelines.md](references/figure-guidelines.md) for plot selection defaults, sizing targets, typography, and export rules.
+## Check messages and their fixes
 
-Prefer Matplotlib for paper figures unless the repository already uses another plotting stack and consistency matters more than switching tools.
+| Rule | Meaning | Fix |
+|---|---|---|
+| `clip` | text crosses the canvas edge | shorten the label or unit, rescale data (kHz not Hz), or set `[style] margins` for the whole paper |
+| `overlap` | two texts collide (ticks, labels, panel letters, colorbar labels, insets) | fewer ticks, shorter labels, move the inset; widen `gutter` paper-wide if it recurs |
+| `font` / `font_size` | not Arial/Helvetica, or outside 5–10 pt | remove per-text font overrides; install Arial if missing |
+| `color` | a colour or colormap not from the palette | `pp.style`, `pp.color`, `pp.cycle`, `pp.ramp`; `cmap="pp.<family>"` or `"pp.div"` |
+| `linewidth` | a line under 0.35 pt | use the default 0.5 pt |
+| `box` | the plot box isn't the size it was created with | remove `tight_layout`, `set_position`, `set_size_inches` |
+| `item_color` | an item drawn in a colour that isn't its own | use `pp.style(label)` / the helpers instead of a literal colour |
+| `red_green` | red and green solid lines share an axes | dash one (`linestyle = "--"` on the item) or add markers |
 
-### Build or restyle
+`pp.save(fig, stem, strict=True)` turns issues into an error, useful in a build script.
 
-Start from [scripts/plot_utils_reference.py](scripts/plot_utils_reference.py) when the task needs a reusable helper module, a fixed-layout figure template, or a CLI that turns CSV and TSV tables into publication-style output.
+## House rules
 
-Preserve the user's analysis unless they explicitly ask to change it. Improve presentation before changing aggregation, smoothing, normalization, statistics, or uncertainty display.
+- Arial/Helvetica, 7 pt everywhere; panel letters bold lowercase 10 pt (`pp.grid` adds them).
+- 0.5 pt data lines and spines; full box; ticks outward on left and bottom; minor ticks on;
+  no grid (a paper can restore the light v1 grid with `[style] grid = true`).
+- Framed legend (0.5 pt black, square corners), or direct labels for two or three series.
+- Sentence-case axis labels with units in parentheses; no titles inside the figure.
+- Widths: `single` 85 mm, `onehalf` 120 mm, `double` 178 mm unless `[paper] columns` says
+  otherwise. Same width ⇒ same plot box, so panels across the paper line up.
+- Bars: tint fill, black 0.5 pt outline, plain (hatching via `[style] hatch = true` for
+  greyscale print).
+- PDF + PNG at 450 ppi with TrueType fonts embedded; EPS/SVG only on request
+  (`formats=["pdf", "png", "svg"]`).
 
-### Export
+## Common mistakes
 
-Export vector formats first. Save `pdf` and `png` at 450 ppi by default. Add `eps` or `svg` only when explicitly requested or required by a downstream workflow.
-
-Before finishing, verify that labels are not clipped, panel spacing is even, line weights remain legible at journal size, and colors still separate clearly in grayscale or colorblind-safe viewing.
-
-## House Rules
-
-Keep one clear message per axis. Label variables and units explicitly. Avoid decorative effects, heavy grids, saturated colors, and unnecessary titles inside publication figures.
-
-Use Arial or Helvetica by default, keep normal text at 7 pt, and default to a 12 cm x 6 cm canvas unless the task or venue requires another size. Do not add a title unless the user explicitly asks for one.
-
-Prefer direct labels or compact legends. Use `0.5 pt` as the default data-line width, draw all four borders as explicit black spines at `0.5 pt`, keep tick marks inside the plotting box, and only add a light grid when the reader needs help estimating values.
-
-For log-scale axes, enable minor ticks at `2..9 x 10^n`, hide minor tick labels, and use black minor ticks with length `1.2` and width `0.5`. Log plots should enable major+minor grid by default unless the task explicitly disables grid. Use `--` linestyle, `0.25` line width, and `0.5` alpha for the major grid; use `:` linestyle, `0.2` line width, `0.5` alpha, and `cfg_plot["gridcolor"]` or `gray` for the log minor grid.
-
-Write x-axis and y-axis labels in sentence case by default: only the first word capitalized, unless a symbol, acronym, or unit needs its standard casing.
-
-## Deliverables
-
-Return reproducible code together with the exported figure files. State any assumptions that affect interpretation, especially units, normalization, smoothing, missing metadata, and chosen defaults.
-
-If the request is underspecified, choose a conservative publication default and state it briefly instead of blocking on optional style questions.
+- **Layout calls that resize the box:** `fig.tight_layout()`, `constrained_layout`,
+  `bbox_inches="tight"`, `plt.subplots(figsize=...)`. Use `pp.figure` / `pp.grid` and let
+  `pp.save` write the fixed canvas.
+- **Literal colours** (`"tab:blue"`, `"#1f77b4"`, `cmap="viridis"`): the check rejects them.
+- **Bars for quantities without a true zero** (dB, dBm, dBc/Hz, log ratios, °C): bars that
+  hang from 0 dB mislead. Use points with error bars or lines; keep bars for counts, rates,
+  fractions and other quantities that start at zero (log axis allowed when the range spans
+  decades, e.g. integrated rms phase).
+- **An item renamed in one figure** ("RIO" here, "RIO laser" there): the mapping follows the
+  exact label. Register the label you want readers to see and reuse it.
+- **Re-assigning a family per figure:** items keep their family for the whole paper; change
+  the toml once if the mapping must change, then re-run every figure script.
+- **Silencing a check instead of fixing it.** Every rule exists because the figure would look
+  different from its siblings in print.
 
 ## Resources
 
-- Read [references/figure-guidelines.md](references/figure-guidelines.md) for detailed plotting standards, default sizes, export expectations, and a final review checklist.
-- Reuse [scripts/plot_utils_reference.py](scripts/plot_utils_reference.py) as the primary reference script when a task benefits from a fixed-layout plotting helper or a direct CLI such as `xy` and `transmission`.
+- [references/figure-guidelines.md](references/figure-guidelines.md): plot selection, sizing,
+  typography, axes, multi-panel layout, export, final review checklist.
+- [references/palette.md](references/palette.md): the colour families, what each tone is for,
+  cycles, colormaps, colour-vision numbers.
+- [references/plot-types.md](references/plot-types.md): a short recipe per helper.
+- `python scripts/paperpalette.py specimen --out <path>`: one page showing the paper's style,
+  palette and every plot type. Run it inside a paper folder to see that paper's overrides.
+- Quick one-off plots from a CSV keep v1's CLI:
+  `python scripts/paperpalette.py xy data.csv --x-col t --y-col v --output-stem out/fig`.

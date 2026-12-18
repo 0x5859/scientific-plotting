@@ -1,4 +1,4 @@
 interface:
   display_name: "Scientific Plotting"
-  short_description: "Create clean, repeatable publication figures"
-  default_prompt: "Use $scientific-plotting to turn this data into a clean publication-quality figure."
+  short_description: "Consistent, publication-ready figures across a paper"
+  default_prompt: "Use $scientific-plotting to make this figure consistent with the rest of the paper."
