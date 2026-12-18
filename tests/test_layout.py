@@ -196,3 +196,16 @@ def test_finalize_idempotent():
     first = ax.xaxis.get_tick_params(which="major")
     pp.finalize(fig)
     assert ax.xaxis.get_tick_params(which="major") == first
+
+
+def test_finalize_wide_log_axis_ticks_every_decade():
+    fig, ax = pp.figure()
+    ax.plot([0, 1], [1e-13, 1.0])
+    ax.set_yscale("log")
+    ax.set_ylim(1e-13, 1.0)
+    pp.finalize(fig)
+    fig.draw_without_rendering()
+    major = ax.yaxis.get_majorticklocs()
+    minor = ax.yaxis.get_minorticklocs()
+    shown = {round(np.log10(v)) for v in np.concatenate([major, minor]) if 1e-13 <= v <= 1.0}
+    assert set(range(-13, 1)) <= shown  # every decade has a tick, labelled or not

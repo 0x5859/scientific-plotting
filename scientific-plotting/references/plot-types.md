@@ -24,7 +24,9 @@ returns the matplotlib object it draws, so you can adjust it further.
 ```python
 ax.plot(x, y, **pp.style("Device A"))                 # an item: ink colour, label, cues
 ax.plot(x, fit, color=pp.color("slate"), linestyle="--", label="Fit")
-ax.set_xscale("log")                                  # minor ticks 2..9 are applied on save
+ax.set_xscale("log")                                  # minor ticks are applied on save:
+                                                      # 2..9 per decade, or one per decade
+                                                      # when labels skip decades
 pp.legend(ax, loc="upper right")
 ```
 
@@ -58,8 +60,15 @@ pp.bars(ax, cats, {"TP": tp, "EP": ep, "PP": pp_, "DP": dp}, stacked=True, width
 
 - Item series use their own tint. Other series take fill colours from families no item owns,
   including white for an "other" category.
-- Bars need a true zero. For dB, dBm, log ratios or °C, use points or lines instead.
-- A log y-axis is fine when the values span decades.
+- Bars need a linear axis with a true zero. For dB, dBm, log ratios, °C or values spanning
+  decades, use points on the category axis instead:
+
+  ```python
+  x = np.arange(len(cats))
+  for k, label in enumerate(("Device A", "Device B")):
+      pp.errorbar(ax, x + (k - 0.5) * 0.15, means[label], label, yerr=sds[label])
+  ax.set_xticks(x, cats)
+  ```
 - `hatch=True` overrides the paper's `hatch` setting for one chart.
 
 ## Histogram

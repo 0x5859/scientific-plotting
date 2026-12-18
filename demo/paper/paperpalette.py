@@ -698,7 +698,13 @@ def _finish_axis(ax, axis, name: str, t: dict) -> None:
 
     scale = axis.get_scale()
     if scale == "log":
-        axis.set_minor_locator(LogLocator(base=10.0, subs=np.arange(2, 10)))
+        lo, hi = sorted(axis.get_view_interval())
+        major = [v for v in axis.get_majorticklocs() if lo <= v <= hi]
+        skips_decades = any(b / a > 10.5 for a, b in zip(major, major[1:]) if a > 0)
+        if skips_decades:  # wide range: an unlabelled tick on every decade instead of 2..9
+            axis.set_minor_locator(LogLocator(base=10.0, subs=(1.0,), numticks=999))
+        else:
+            axis.set_minor_locator(LogLocator(base=10.0, subs=np.arange(2, 10)))
         axis.set_minor_formatter(NullFormatter())
     elif scale == "linear":
         if t["minor_ticks"] and not _is_category_axis(axis):

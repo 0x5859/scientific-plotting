@@ -63,7 +63,7 @@
 
 ## Axes, ticks, legends, and annotations
 
-- Start the y-axis at zero for bars unless a log axis is needed because the values span decades.
+- Bars need a linear axis that starts at zero. When the values span decades or are in dB, use points instead of bars.
 - Keep major ticks sparse enough that labels do not collide; 4 to 6 major ticks per axis is a good default.
 - Format numbers simply and avoid unnecessary decimal precision. Avoid matplotlib's offset text (`1e6` above the axis): rescale the data or units instead.
 - Draw all four sides of the plotting box as black spines at `0.5 pt`.
@@ -74,7 +74,7 @@
 
 ## Log-scale axes
 
-- Minor ticks at `2..9 x 10^n`, without labels, outward, 1.5 pt long. These are applied on save, whenever the scale was set.
+- Minor ticks at `2..9 x 10^n`, without labels, outward, 1.5 pt long; when the major labels skip decades (a wide range on a short axis), one unlabelled tick per decade instead. These are applied on save, whenever the scale was set, and replace any minor locator set by hand.
 - Tick labels render as `10^n` in the text font.
 - No grid unless the paper sets `grid = true`.
 

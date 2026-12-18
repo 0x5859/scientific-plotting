@@ -31,6 +31,12 @@ def rms_phase_per_decade(label: str) -> np.ndarray:
     return np.array(out)
 
 
+def variance_share_per_decade(label: str) -> np.ndarray:
+    """Each decade's share (%) of the laser's total phase variance from 10 Hz to 100 MHz."""
+    var = rms_phase_per_decade(label) ** 2
+    return 100 * var / var.sum()
+
+
 def decade_stats(label: str) -> tuple[np.ndarray, np.ndarray]:
     """Mean and standard deviation of L(f) (dBc/Hz) within each decade."""
     f, L = load(label)

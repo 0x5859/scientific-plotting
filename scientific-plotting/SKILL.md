@@ -19,22 +19,29 @@ restyle conservatively and say the data can't be recovered from pixels.
 
 1. **Find or set up the paper folder.** Look for `paperpalette.toml` in the figures folder or
    above it. If there is none, run
-   `python <this skill>/scripts/paperpalette.py init <paper>/figures --name "<paper title>"`.
+   `python <this skill>/scripts/paperpalette.py init <paper>/figures --name "<paper title>"`
+   (`init` creates `figures/`; use the folder name if the title is unknown).
    If a `paperpalette.py` copy already exists there, compare versions (`python <copy> --version`
    against the skill's). When the skill's is newer, tell the user and ask before
    `init --force`: an upgrade can change how existing figures look.
 2. **Register items before plotting.** An *item* is anything that recurs across figures: a
    device, sample, method, condition. Add it to `[items]` under its exact legend text, with a
    family from `red`, `blue`, `amber`, `green`, `indigo`. If the user has a preferred mapping,
-   use it; otherwise state the mapping you chose. Not items:
+   use it; otherwise assign families in that order, by first appearance in the paper, and
+   state the mapping. Not items:
    - an ordered sweep (temperatures, powers, samples 1–5) → `pp.ramp(family, n)`;
    - unordered one-off series → `pp.cycle(n)` (skips families items own);
    - fits, theory, guides, reference lines → `pp.color("slate")`, which no item may use.
-3. **One script per figure, beside the toml:**
+3. **One script per figure, beside the toml.** Put code that two figures share (data loading,
+   a panel drawn in both) in one helper module next to them, so it can't drift. Build paths
+   from the script's folder, not the working directory:
 
    ```python
+   from pathlib import Path
+
    import paperpalette as pp
 
+   OUT = Path(__file__).resolve().parent / "output"
    pp.use()                                    # finds paperpalette.toml (here or above), applies it
    fig, ax = pp.figure("single")               # or pp.grid(rows, cols, "double")
    for label in ("RIO laser", "TOPTICA laser"):
@@ -44,18 +51,21 @@ restyle conservatively and say the data can't be recovered from pixels.
    ax.set_xlabel("Offset frequency (Hz)")      # sentence case, unit in parentheses
    ax.set_ylabel("Phase noise (dBc/Hz)")
    pp.legend(ax, loc="upper right")
-   pp.save(fig, "output/fig1_phase_noise")     # checks, then PDF + PNG at 450 ppi
+   pp.save(fig, OUT / "fig1_phase_noise")      # checks, then PDF + PNG at 450 ppi
    ```
 
 4. **Pick the encoding** with [references/plot-types.md](references/plot-types.md): one
    recipe per helper (bands, error bars, scatter, bars, histograms, box/violin, heatmaps,
    insets, callouts).
-5. **Fix every issue `save()` prints** (`[rule] message`), then save again. See the table below.
+5. **Fix every issue `save()` prints** (`[rule] message`), then save again. See the table
+   below. Silence means no issues.
 6. **Open the PNG and look.** The check can't see text or legends lying on data lines; move
    insets, legends and annotations off the data yourself.
 7. **Deliver** the script(s), the PDF + PNG, the item mapping, and every assumption that
    affects interpretation: units, normalisation, averaging (e.g. dB vs linear mean),
-   smoothing, excluded ranges, chosen width.
+   smoothing, excluded ranges, chosen width. If the data itself looks wrong (inconsistent
+   unit conventions, artefacts, invalid regions), plot it as given and report what you saw:
+   masking, cutting or recomputing is the user's call.
 
 ## Check messages and their fixes
 
@@ -78,6 +88,7 @@ restyle conservatively and say the data can't be recovered from pixels.
 - 0.5 pt data lines and spines; full box; ticks outward on left and bottom; minor ticks on;
   no grid (a paper can restore the light v1 grid with `[style] grid = true`).
 - Framed legend (0.5 pt black, square corners), or direct labels for two or three series.
+  Keep the legend in the same corner across a paper's figures when the data allows.
 - Sentence-case axis labels with units in parentheses; no titles inside the figure.
 - Widths: `single` 85 mm, `onehalf` 120 mm, `double` 178 mm unless `[paper] columns` says
   otherwise. Same width ⇒ same plot box, so panels across the paper line up.
@@ -92,10 +103,12 @@ restyle conservatively and say the data can't be recovered from pixels.
   `bbox_inches="tight"`, `plt.subplots(figsize=...)`. Use `pp.figure` / `pp.grid` and let
   `pp.save` write the fixed canvas.
 - **Literal colours** (`"tab:blue"`, `"#1f77b4"`, `cmap="viridis"`): the check rejects them.
-- **Bars for quantities without a true zero** (dB, dBm, dBc/Hz, log ratios, °C): bars that
-  hang from 0 dB mislead. Use points with error bars or lines; keep bars for counts, rates,
-  fractions and other quantities that start at zero (log axis allowed when the range spans
-  decades, e.g. integrated rms phase).
+- **Bars without a true zero.** A bar's length is its message, so bars need a linear axis
+  that starts at a meaningful zero: counts, rates, fractions, shares. Quantities in dB, dBm,
+  dBc/Hz, log ratios or °C, and anything that needs a log axis, have no such zero: use points
+  (`pp.errorbar` / `pp.scatter` on the category axis) or lines. If the user explicitly asks for
+  bars of such a quantity, draw the points, say in one line why, and offer bars if they still
+  want them.
 - **An item renamed in one figure** ("RIO" here, "RIO laser" there): the mapping follows the
   exact label. Register the label you want readers to see and reuse it.
 - **Re-assigning a family per figure:** items keep their family for the whole paper; change
