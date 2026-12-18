@@ -1329,10 +1329,11 @@ def init(directory: str | Path, *, name: str | None = None, force: bool = False)
     lib, toml = target / "paperpalette.py", target / PAPER_FILE
     source = Path(__file__).resolve()
     written = []
-    if lib.exists() and not force:
+    is_self = lib.exists() and lib.resolve() == source
+    if lib.exists() and not is_self and not force:
         raise FileExistsError(f"{lib} exists; pass force=True (CLI: --force) to replace it with "
                               f"version {__version__}")
-    if not (lib.exists() and lib.resolve() == source):
+    if not is_self:
         shutil.copy2(source, lib)
         written.append(lib)
     if not toml.exists():

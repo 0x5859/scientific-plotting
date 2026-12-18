@@ -114,3 +114,13 @@ def test_demo_copies_match_library():
     root = MODULE.parents[2]
     for copy in (root / "demo" / "scripts" / "paperpalette.py", root / "demo" / "paper" / "paperpalette.py"):
         assert copy.read_text() == MODULE.read_text(), f"{copy} is stale: re-run init --force"
+
+
+def test_init_in_the_library_folder_writes_only_the_toml(tmp_path):
+    lib = tmp_path / "paperpalette.py"
+    lib.write_text(MODULE.read_text())
+    out = subprocess.run([sys.executable, str(lib), "init", str(tmp_path)], capture_output=True,
+                         text=True, cwd=tmp_path)
+    assert out.returncode == 0, out.stderr
+    assert (tmp_path / "paperpalette.toml").exists()
+    assert lib.read_text() == MODULE.read_text()
